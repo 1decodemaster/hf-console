@@ -1,0 +1,24 @@
+# hf-console configuration — copy to config.toml (gitignored) and edit.
+# Every value can also be set via HF_CONSOLE_* environment variables
+# (env wins over this file).
+
+# Library root — the provider/model/[quant] tree to manage.
+# library_root = "/trunk/ai/huggingface/models"
+
+# Additional read-only roots surfaced in the UI (optional).
+# extra_roots = []
+
+# Server bind (use 0.0.0.0 + api_key for remote access).
+# host = "127.0.0.1"
+# port = 8790
+
+# Bearer token required on /api/* when set (recommended for remote use).
+# api_key = "change-me"
+
+# Hugging Face token (falls back to $HF_TOKEN, then the legacy
+# /trunk/ai/scripts/HF_TOKEN CSV). Usually leave unset here.
+# token = ""
+
+# Download pipeline tuning.
+# max_concurrent_downloads = 2
+# download_workers = 8
