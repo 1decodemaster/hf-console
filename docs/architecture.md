@@ -1,0 +1,141 @@
+# Architecture
+
+Last updated: 2026-12-01 (M1 in progress). If you change behavior, change this file
+in the same commit (see `AGENTS.md` §1).
+
+## Purpose
+
+Manage a ~16 TB local Hugging Face model library (`/trunk/ai/huggingface/models`,
+layout `provider/model/[quant]/`) through a REST API + web UI + CLI, replacing
+ad-hoc CSV-driven bulk-download scripts, with disk safety as a first-class concern
+(the hosting ZFS dataset is 99% full).
+
+## Components
+
+```
+web/ (SPA, zero-build)      cli/ (typer + rich, --json everywhere)
+        │  HTTP/JSON                 │  HTTP/JSON
+        ▼                            ▼
+server/main.py ── FastAPI app, mounts web/, OpenAPI at /docs
+  ├─ routes/      HTTP layer only; parses/validates, delegates, shapes responses
+  ├─ config.py    paths, port, token resolution, feature flags (env > config.toml > defaults)
+  ├─ db.py        SQLite (data/console.db): jobs, usage/download events, kv cache
+  ├─ library.py   read-only scanner of the library root → providers/models/quants/files
+  ├─ hub.py       huggingface_hub wrapper: whoami, search, model info, raw README fetch
+  ├─ jobs.py      download queue (worker threads), progress, cancel, disk pre-check
+  ├─ metrics.py   event recording + aggregates (top used, downloads 30d, disk by provider)
+  ├─ system.py    host facts: nvidia-smi (GPUs + compute procs), df/lsblk, /proc cpu+ram
+  └─ readme.py    markdown → sanitized HTML, relative URLs → huggingface.co resolve URLs
+theme.json ── single source of design tokens → injected as CSS vars into web/index.html
+              and loaded by cli/theme.py for rich styles
+```
+
+### Why this shape
+
+- **CLI talks to the API, never to the filesystem directly.** One source of truth for
+  library state (server), so remote use, the web UI, and agents see identical data.
+- **SQLite for state** — zero-ops, single file under `data/` (gitignored). Survives
+  restarts; the queue is drained/reconciled at startup.
+- **Zero-build web** — no node_modules, no bundler on a box with 286 GB free. The SPA
+  is 3 files; the server injects theme CSS vars so web and CLI can't drift.
+- **Scanner is synchronous** — verified: full walk is ~11k files / ~0.03s warm.
+  No background du machinery needed unless the library grows 100×.
+
+## Library layout contract
+
+```
+<trunk/ai/huggingface/models>/
+  └── <provider>/              # HF org/author; "misc" for org-less repo ids
+        └── <model>/           # repo name
+              ├── [files]      # weights + configs at this level ⇒ no quant split
+              └── <quant>/     # e.g. Q4_K_M, Q8_0, FP8 — a quant variant iff it
+                               #   contains weight files (gguf/safetensors/bin)
+```
+
+- **Quant detection**: a subdirectory of a model dir is a quant variant iff it holds
+  weight-like files; a model dir with weight files directly at its root has the
+  pseudo-quant `root`. Dotfiles/dirs (`.cache`) are skipped everywhere.
+- **Model metadata** is derived, not stored as truth: `config.json` (architectures,
+  model_type), `*.index.json` (`metadata.total_size` → weight bytes), README YAML
+  frontmatter (`license`, `pipeline_tag`). Scanner output is authoritative for
+  *what exists on disk*; DB caches only volatile aggregates if ever needed.
+
+## Download pipeline (mirrors legacy scripts exactly)
+
+1. `POST /api/hub/download {repo_id, quant?}` → resolve HF model info incl. per-file
+   sizes (`files_metadata=True`).
+2. **Disk pre-check**: `expected = Σ file sizes (+5%)`; compare against free space of
+   the target filesystem; refuse with a clear error when insufficient. Non-negotiable
+   (dataset is 99% full).
+3. Target dir: `library_root/provider/model[/quant]`; org-less repos → `misc/`.
+4. `snapshot_download(..., local_dir=target, max_workers=8, token=…)`:
+   - quant given → `allow_patterns = [f"*{quant}*"] + ["*.json", "*.md", "*.txt"]`
+     (same convention as `/trunk/ai/scripts/hf_bulk_download_v2.py`);
+   - no quant → full snapshot;
+   - `HF_HUB_ENABLE_HF_TRANSFER=1` when `hf_transfer` is importable (it is, on this
+     box); `tqdm_class` hook reports byte progress into the job record.
+5. Job record in SQLite: queued → downloading → done/failed/cancelled, with
+   `done_bytes/total_bytes`, current file, speed. Cancel is cooperative (job flag +
+   thread check). Startup reconciles jobs stuck in `downloading` → `failed`.
+6. On completion: download event recorded (bytes, duration, speed) for metrics.
+
+## Metrics model
+
+- `usage` events: appended via `POST /api/library/models/{p}/{m}/usage`
+  (`kind: load|reference|benchmark`, optional engine/note). CLI: `hf-console use …`.
+  Inference engines (future: `pensive-ai-research`) record loads through the API.
+- `download` events: recorded automatically by the job pipeline.
+- Aggregates (`GET /api/metrics/summary`): totals, per-provider disk usage, top-used
+  models, 30-day download series. All plain JSON; web renders as cards/sparklines.
+
+## System info (`GET /api/system`)
+
+- GPUs: `nvidia-smi --query-gpu=...` (name, mem, util, temp, power) +
+  `--query-compute-apps=...` joined with `ps` to name the consuming processes/services.
+- Disks: `df` for the mounts that matter (/, /trunk, /trunk/ai, /mnt/scratch) +
+  `lsblk -J` tree for topology; library totals from the scanner.
+- CPU/RAM/load: `/proc/cpuinfo`, `/proc/meminfo`, `/proc/loadavg` — cheap, no deps.
+- All parsers are defensive: if `nvidia-smi` is absent/odd, return an empty GPU list
+  with an error note — never fail the endpoint.
+
+## Security model
+
+- Binds `127.0.0.1:8790` by default. Remote use = `--host 0.0.0.0` **plus** setting
+  `HF_CONSOLE_API_KEY` (then all `/api/*` require `Authorization: Bearer …`).
+- Token resolution for HF calls (server-side only): env `HF_TOKEN` → `config.toml`
+  → legacy CSV `/trunk/ai/scripts/HF_TOKEN` (CSV rows `name, value`).
+- README renderer: HTML is sanitized (no raw HTML passthrough), images/links
+  restricted to http(s); relative URLs rewritten to
+  `https://huggingface.co/<repo>/resolve/main/<path>`.
+
+## API surface (M1–M4 target)
+
+| Method & path | Purpose |
+|---|---|
+| `GET /api/health` | liveness + version |
+| `GET /api/theme` | theme tokens (web fallback) |
+| `GET /api/library` | full tree: providers → models → quants (sizes, file counts, meta) |
+| `GET /api/library/models/{provider}/{model}` | model detail: files per quant, config summary, usage stats |
+| `DELETE /api/library/models/{provider}/{model}?confirm=<model>` | delete whole model |
+| `DELETE /api/library/models/{provider}/{model}/quants/{quant}?confirm=<quant>` | delete one quant variant |
+| `POST /api/library/models/{provider}/{model}/usage` | record usage event |
+| `GET /api/hub/whoami` | account linked via token |
+| `GET /api/hub/search?q=&author=&limit=` | hub discovery |
+| `GET /api/hub/models/{repo_id}` | hub model info incl. file sizes, gated flag |
+| `POST /api/hub/download` | enqueue download job (pre-checked) |
+| `GET /api/jobs` / `POST /api/jobs/{id}/cancel` / `POST /api/jobs/{id}/retry` | queue control |
+| `GET /api/metrics/summary` | aggregates for dashboard |
+| `GET /api/system` | GPU/disk/cpu/ram facts |
+| `GET /api/library/models/{provider}/{model}/readme` | rendered HTML (`?raw=1` → markdown text) |
+
+## Extension points (planned, not built)
+
+- **`/api/inference/*`** namespace for `~/workspace/github/pensive-ai-research`:
+  register inference scripts, launch against a local model path (already resolved by
+  this console), stream logs, record usage automatically. Design constraint kept
+  today: library detail responses always include absolute local paths per quant so
+  external tools never re-derive them.
+- **Local agent integration**: agents drive the console via CLI `--json` (or OpenAPI
+  directly). `docs/progress.md` + `AGENTS.md` are the cross-session memory.
+- **Extra library roots** (e.g. `~/.cache/huggingface`, `/mnt/scratch`) — config list;
+  scanner already takes a root argument.

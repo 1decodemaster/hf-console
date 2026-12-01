@@ -1,0 +1,19 @@
+# runtime state
+data/
+*.db
+*.db-journal
+*.log
+
+# python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+dist/
+build/
+
+# local config / secrets
+config.toml
+.env
+
+# uv lockfile IS committed (app repo: reproducible envs for every session)
