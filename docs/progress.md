@@ -245,3 +245,31 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
 - **Next step**: when download done → verify 25/25 shards at ROOT →
   `scripts/serve-vllm.sh` → `curl :8000/v1/models` → usage event → docs. Full
   checklist persisted at /tmp/opencode/vllm-task-state.md.
+
+### 2026-12-01 · Session 1i (vLLM inference server LIVE)
+
+- Full-repo download of ccore/Inkling-2-Mini-3D-Coder completed (25/25 shards
+  verified at model ROOT; 206 GB incl. the Q8_0/ GGUF view).
+- **vLLM CANNOT serve the ccore fine-tune**: its checkpoint ships BF16 expert
+  weights (LoRA merge dequantized them — verified via safetensors header:
+  `model.llm.layers.0.mlp.experts.w13_weight = BF16`; 52.8 GB vs base's 20.2 GB)
+  and vLLM's Inkling2 implementation requires NVFP4/MXFP8 experts declared in
+  `hf_quant_config.json`, which the ccore repo lacks. Not fixable client-side.
+- **The base model was already in the library** (`thinkingmachines/Inkling-2-Mini`,
+  19 GB, downloaded by the user via the console earlier — includes
+  `hf_quant_config.json` + `mtp.safetensors` draft weights). Served THAT instead.
+- **SERVER LIVE**: `scripts/serve-vllm.sh` → docker `vllm/vllm-openai:nightly`
+  (v0.34.1rc1), local path mount ro, TP=1 on GPU 0, `--max-model-len 65536`,
+  `--reasoning-parser inkling`, dspark speculative (7 tokens, probabilistic).
+  Startup ~6-7 min (weights + FlashInfer autotune + CUDA graphs; one transient
+  OOM during graph capture, auto-recovered via breakable cudagraphs).
+- **E2E verified**: `/v1/models` 200; chat completion with the card's system
+  prompt → natural stop, reasoning parsed by inkling parser, complete Three.js
+  HTML scene (three.module.min.js + Scene + WebGLRenderer), 4898 completion
+  tokens. OpenAI endpoint: `http://100.72.1.84:8000/v1` (tailnet) or
+  `localhost:8000` (box).
+- **Console integration confirmed**: /api/system shows `VLLM::EngineCore` pid
+  consuming 61.4 GB on GPU 0. Usage event recorded (kind=load, engine=vllm-docker).
+- **Next step**: optional — serve the fine-tune behavior via llama.cpp with the
+  local Q8_0 GGUF (recipe differs from user's vllm ask; offer, don't build
+  unprompted). M5 polish list unchanged.
