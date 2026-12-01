@@ -119,6 +119,7 @@ function setRefresh(fn, ms) {
 const routes = [
   { re: /^#?\/?$/, fn: dashboard },
   { re: /^#\/dashboard/, fn: dashboard },
+  { re: /^#\/model\/([^/]+)\/([^/]+)$/, fn: (p, m) => modelPage(decodeURIComponent(p), decodeURIComponent(m)) },
   { re: /^#\/library\/([^/]+)\/([^/]+)$/, fn: (p, m) => modelPage(decodeURIComponent(p), decodeURIComponent(m)) },
   { re: /^#\/library\/([^/]+)$/, fn: (p) => libraryPage(decodeURIComponent(p)) },
   { re: /^#\/library$/, fn: () => libraryPage(null) },
@@ -142,7 +143,8 @@ async function route() {
 }
 
 function setActiveNav(hash) {
-  const key = (hash.split("/")[1] || "dashboard").split("?")[0] || "dashboard";
+  let key = (hash.split("/")[1] || "dashboard").split("?")[0] || "dashboard";
+  if (key === "model") key = "library"; // model pages belong to the library nav
   document.querySelectorAll("#nav a").forEach((a) => {
     a.classList.toggle("active", a.dataset.view === key);
   });

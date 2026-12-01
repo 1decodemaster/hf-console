@@ -185,4 +185,19 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
 - Verified: shell/assets 200 without key, `/api/*` 401 without / 200 with key via
   tailscale IP, local CLI green, 2 GPUs visible via remote /api/system.
 - **Next step**: unchanged (M5 polish list); service is the deployment of record.
+
+### 2026-12-01 · Session 1f (fix: model page routing)
+
+- User-reported: clicking any model card → `not found: #/model/deepseek-ai/DeepSeek-V4-Flash`.
+- Root cause: SPA router had no `#/model/:provider/:name` route — cards (and the
+  dashboard's most-used links) navigate to `#/model/…` but only
+  `#/library/:provider/:model` was registered. Fallback view rendered "not found".
+- Fix: registered `#/model/...` (kept `#/library/...` as alias); model pages now
+  highlight the Library nav item (`setActiveNav` maps "model" → "library").
+- Verified: `node --check`, regex match on the exact failing hash, API returns the
+  model (159.6 GB, root quant), service restarted, asset served via tailscale IP.
+- Lesson: the web SPA's routes and its internal `location.hash` assignments were
+  only statically id-checked, not behaviorally — if a browser is ever available,
+  add a click-through pass to the M5 list.
+- **Next step**: unchanged (M5 polish list).
 - **Next step**: M1 server core in worktree `core-server` (see Next up).
