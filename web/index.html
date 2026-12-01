@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hf-console</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <style>/*__THEME__*/</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/dashboard">
+      <span class="brand-mark">▚</span> hf-console
+    </a>
+    <nav class="nav" id="nav">
+      <a href="#/dashboard" data-view="dashboard">Dashboard</a>
+      <a href="#/library" data-view="library">Library</a>
+      <a href="#/discover" data-view="discover">Discover</a>
+      <a href="#/jobs" data-view="jobs">Jobs</a>
+      <a href="#/system" data-view="system">System</a>
+    </nav>
+    <div class="topbar-right">
+      <span class="health" id="health-dot" title="server status"></span>
+      <span class="account" id="account-chip">…</span>
+    </div>
+  </header>
+
+  <main id="view" class="view"></main>
+
+  <div id="toast-stack" class="toast-stack"></div>
+  <div id="modal-root"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

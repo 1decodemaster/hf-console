@@ -1,0 +1,656 @@
+/* hf-console SPA — zero-build vanilla JS. All colors come from CSS vars injected
+   from theme.json; no hardcoded colors. Talks to /api/* only. */
+
+"use strict";
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const view = $("#view");
+
+/* ---------- helpers ---------- */
+
+function h(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function fmtBytes(n) {
+  if (n == null) return "—";
+  n = Number(n);
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let i = 0;
+  while (Math.abs(n) >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return `${i === 0 ? n.toFixed(0) : n.toFixed(1)} ${units[i]}`;
+}
+
+function fmtNum(n) { return Number(n || 0).toLocaleString(); }
+
+function fmtWhen(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  return d.toLocaleString();
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    method: opts.method || "GET",
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (!res.ok) {
+    const detail = data.detail || res.statusText;
+    if (opts.silent) throw new Error(detail);
+    toast(`✗ ${detail}`, "error");
+    throw new Error(detail);
+  }
+  return data;
+}
+
+function toast(msg, kind = "") {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $("#toast-stack").appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+function badge(text, cls = "") {
+  return `<span class="badge ${cls}">${h(text)}</span>`;
+}
+
+function bar(pct, cls = "") {
+  return `<div class="bar ${cls}"><div style="width:${Math.min(pct, 100)}%"></div></div>`;
+}
+
+/* ---------- modal ---------- */
+
+function modal(html) {
+  const root = $("#modal-root");
+  root.innerHTML = `<div class="modal-backdrop"><div class="modal">${html}</div></div>`;
+  const backdrop = $(".modal-backdrop", root);
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+  return root;
+}
+function closeModal() { $("#modal-root").innerHTML = ""; }
+
+/* ---------- router ---------- */
+
+let refreshTimer = null;
+function setRefresh(fn, ms) {
+  clearInterval(refreshTimer);
+  if (fn) refreshTimer = setInterval(fn, ms);
+}
+
+const routes = [
+  { re: /^#?\/?$/, fn: dashboard },
+  { re: /^#\/dashboard/, fn: dashboard },
+  { re: /^#\/library\/([^/]+)\/([^/]+)$/, fn: (p, m) => modelPage(decodeURIComponent(p), decodeURIComponent(m)) },
+  { re: /^#\/library\/([^/]+)$/, fn: (p) => libraryPage(decodeURIComponent(p)) },
+  { re: /^#\/library$/, fn: () => libraryPage(null) },
+  { re: /^#\/discover/, fn: discoverPage },
+  { re: /^#\/jobs/, fn: jobsPage },
+  { re: /^#\/system/, fn: systemPage },
+];
+
+async function route() {
+  clearInterval(refreshTimer);
+  const hash = location.hash || "#/dashboard";
+  for (const r of routes) {
+    const m = hash.match(r.re);
+    if (m) {
+      setActiveNav(hash);
+      try { await r.fn(...m.slice(1)); } catch (e) { console.error(e); }
+      return;
+    }
+  }
+  view.innerHTML = `<div class="empty">not found: ${h(hash)}</div>`;
+}
+
+function setActiveNav(hash) {
+  const key = (hash.split("/")[1] || "dashboard").split("?")[0] || "dashboard";
+  document.querySelectorAll("#nav a").forEach((a) => {
+    a.classList.toggle("active", a.dataset.view === key);
+  });
+}
+
+window.addEventListener("hashchange", route);
+
+/* ---------- topbar status ---------- */
+
+async function initTopbar() {
+  try {
+    const [health, who] = await Promise.all([
+      api("/api/health", { silent: true }),
+      api("/api/hub/whoami", { silent: true }),
+    ]);
+    $("#health-dot").classList.add("ok");
+    $("#health-dot").title = `v${health.version} · ${health.library_root}`;
+    $("#account-chip").textContent = who.authenticated ? who.name : "anonymous";
+  } catch {
+    $("#health-dot").title = "server unreachable";
+  }
+}
+
+/* ---------- dashboard ---------- */
+
+async function dashboard() {
+  view.innerHTML = `<div class="empty">loading…</div>`;
+  const [metrics, system] = await Promise.all([
+    api("/api/metrics/summary"),
+    api("/api/system"),
+  ]);
+  const t = metrics.library.totals;
+  const disk = metrics.disk;
+
+  const gpuCards = system.gpus.filter((g) => !g.error).map((g) => {
+    const memPct = g.mem_total_mb ? (g.mem_used_mb / g.mem_total_mb) * 100 : 0;
+    const procs = (g.procs || []).map((p) => `
+      <div class="proc"><span>pid ${p.pid}</span>
+      <span class="cmd" title="${h(p.cmd)}">${h(p.cmd)}</span>
+      <span>${fmtBytes(p.mem_mb * 1e6)}</span></div>`).join("");
+    return `
+      <div class="gpu-card">
+        <div class="name">GPU ${g.index} · ${h(g.name)}</div>
+        <div class="stat-row"><span>memory</span><span>${fmtBytes(g.mem_used_mb * 1e6)} / ${fmtBytes(g.mem_total_mb * 1e6)}</span></div>
+        ${bar(memPct)}
+        <div class="stat-row" style="margin-top:8px">
+          <span>util ${g.util_pct.toFixed(0)}%</span>
+          <span>${g.temp_c.toFixed(0)}°C</span>
+          <span>${g.power_w.toFixed(0)} W</span>
+        </div>
+        ${procs ? `<div class="gpu-procs">${procs}</div>` : `<div class="gpu-procs muted">no compute processes</div>`}
+      </div>`;
+  }).join("");
+
+  const provRows = metrics.library.providers_top.map((p) => `
+    <tr>
+      <td><a href="#/library/${encodeURIComponent(p.name)}">${h(p.name)}</a></td>
+      <td class="num">${p.model_count}</td>
+      <td class="num">${fmtBytes(p.bytes)}</td>
+      <td style="width:40%">${bar((p.bytes / (t.bytes || 1)) * 100)}</td>
+    </tr>`).join("");
+
+  const usageRows = metrics.usage.top.map((u) => `
+    <tr>
+      <td><a href="#/model/${encodeURIComponent(u.provider)}/${encodeURIComponent(u.model)}">${h(u.provider)}/${h(u.model)}</a></td>
+      <td class="num">${u.uses}</td>
+      <td class="num muted">${fmtWhen(u.last_used)}</td>
+    </tr>`).join("") || `<tr><td colspan="3" class="muted">no usage recorded yet — run <code>hf-console use PROVIDER/MODEL</code></td></tr>`;
+
+  const dlRows = metrics.downloads.series_30d.slice(-14).reverse().map((d) => `
+    <tr><td>${h(d.day)}</td><td class="num">${d.count}</td><td class="num">${fmtBytes(d.bytes)}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="muted">no downloads yet</td></tr>`;
+
+  view.innerHTML = `
+    <div class="page-title"><h1>Dashboard</h1>
+      <span class="sub">${h(metrics.library.root)}</span></div>
+
+    <div class="grid-cards">
+      <div class="card"><div class="label">Models</div><div class="value">${t.models}</div>
+        <div class="hint">${t.providers} providers</div></div>
+      <div class="card"><div class="label">Library size</div><div class="value">${fmtBytes(t.bytes)}</div>
+        <div class="hint">${fmtNum(t.files)} files</div></div>
+      <div class="card"><div class="label">Disk free</div>
+        <div class="value" style="color:${disk.used_pct > 95 ? "var(--c-danger)" : disk.used_pct > 85 ? "var(--c-warning)" : "var(--c-success)"}">${fmtBytes(disk.free_bytes)}</div>
+        <div class="hint">${disk.used_pct}% used of ${fmtBytes(disk.total_bytes)}</div>
+        ${bar(disk.used_pct, disk.used_pct > 95 ? "red" : disk.used_pct > 85 ? "amber" : "green")}</div>
+      <div class="card"><div class="label">GPUs</div><div class="value">${system.gpus.filter((g) => !g.error).length}</div>
+        <div class="hint">${system.gpus.filter((g) => !g.error).map((g) => `${g.mem_used_mb / 1024 | 0}GB used`).join(" · ") || "—"}</div></div>
+    </div>
+
+    <div class="panel"><h2>GPUs & consumers</h2><div class="gpu-grid">${gpuCards || '<div class="muted">no GPUs detected</div>'}</div></div>
+
+    <div class="two-col">
+      <div class="panel"><h2>Top providers by size</h2>
+        <table class="tbl"><thead><tr><th>provider</th><th class="num">models</th><th class="num">size</th><th></th></tr></thead>
+        <tbody>${provRows}</tbody></table></div>
+      <div>
+        <div class="panel"><h2>Most used models</h2>
+          <table class="tbl"><thead><tr><th>model</th><th class="num">uses</th><th class="num">last used</th></tr></thead>
+          <tbody>${usageRows}</tbody></table></div>
+        <div class="panel"><h2>Recent downloads</h2>
+          <table class="tbl"><thead><tr><th>day</th><th class="num">jobs</th><th class="num">bytes</th></tr></thead>
+          <tbody>${dlRows}</tbody></table></div>
+      </div>
+    </div>`;
+}
+
+/* ---------- library ---------- */
+
+let libraryCache = null;
+
+async function libraryPage(provider) {
+  view.innerHTML = `<div class="empty">loading…</div>`;
+  if (!libraryCache) libraryCache = await api("/api/library");
+
+  const provs = libraryCache.providers;
+  const sidebar = `
+    <aside class="sidebar">
+      <input id="prov-filter" placeholder="filter providers…" value="${h(provider || "")}">
+      <div id="prov-list">
+        ${provs.map((p) => `
+          <div class="prov ${p.name === provider ? "active" : ""}" data-name="${h(p.name)}">
+            <span>${h(p.name)}</span><span class="sz">${fmtBytes(p.bytes)}</span>
+          </div>`).join("")}
+      </div>
+    </aside>`;
+
+  view.innerHTML = `
+    <div class="page-title"><h1>Library</h1>
+      <span class="sub">${libraryCache.totals.models} models · ${fmtBytes(libraryCache.totals.bytes)}</span></div>
+    <div class="library-layout">${sidebar}
+      <div>
+        <input class="search-input" id="model-filter" placeholder="filter models…">
+        <div class="model-grid" id="model-grid"></div>
+      </div>
+    </div>`;
+
+  const grid = $("#model-grid");
+  const render = () => {
+    const q = ($("#model-filter").value || "").toLowerCase();
+    const models = libraryCache.models.filter((m) =>
+      (!provider || m.provider === provider) &&
+      (!q || m.name.toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)));
+    grid.innerHTML = models.map((m) => `
+      <div class="model-card" data-repo="${h(m.repo_id)}">
+        <div class="name">${h(m.name)}</div>
+        <div class="provider">${h(m.provider)} · ${fmtBytes(m.bytes)} · ${m.file_count} files</div>
+        <div>${m.quants.map((q) => badge(q, "quant")).join("")}</div>
+        <div class="meta-row" style="margin-top:8px">
+          <span>${h(m.meta.license || "license unknown")}</span>
+          <span>${h(m.meta.model_type || "")}</span>
+        </div>
+      </div>`).join("") || `<div class="empty">no models match</div>`;
+    grid.querySelectorAll(".model-card").forEach((el) => {
+      el.addEventListener("click", () => {
+        location.hash = `#/model/${el.dataset.repo}`;
+      });
+    });
+  };
+  $("#model-filter").addEventListener("input", render);
+  $("#prov-filter").addEventListener("input", (e) => {
+    const q = e.target.value.toLowerCase();
+    document.querySelectorAll("#prov-list .prov").forEach((el) => {
+      el.style.display = el.dataset.name.toLowerCase().includes(q) ? "" : "none";
+    });
+  });
+  document.querySelectorAll("#prov-list .prov").forEach((el) => {
+    el.addEventListener("click", () => {
+      location.hash = `#/library/${encodeURIComponent(el.dataset.name)}`;
+    });
+  });
+  render();
+}
+
+/* ---------- model page ---------- */
+
+async function modelPage(provider, name) {
+  view.innerHTML = `<div class="empty">loading…</div>`;
+  let m;
+  try {
+    m = await api(`/api/library/models/${encodeURIComponent(provider)}/${encodeURIComponent(name)}`);
+  } catch {
+    view.innerHTML = `<div class="empty">model not found</div>`;
+    return;
+  }
+  const meta = m.meta || {};
+
+  const quantRows = Object.entries(m.quant_details).map(([qname, q]) => `
+    <tr>
+      <td>${badge(qname, "quant")}</td>
+      <td class="num">${fmtBytes(q.bytes)}</td>
+      <td class="num">${q.file_count}</td>
+      <td class="mono-cell">${q.weight_files.slice(0, 2).map(h).join(", ")}${q.weight_files.length > 2 ? " …" : ""}</td>
+      <td class="mono-cell muted">${h(q.path)}</td>
+      <td class="num"><button class="btn danger small" data-del-quant="${h(qname)}">delete</button></td>
+    </tr>`).join("");
+
+  view.innerHTML = `
+    <div class="page-title">
+      <h1>${h(m.name)}</h1>
+      <span class="sub">${h(m.provider)} · <a href="https://huggingface.co/${h(m.repo_id)}" target="_blank" rel="noopener">hub ↗</a></span>
+    </div>
+    <div style="margin-bottom:12px">
+      ${badge(meta.architectures?.[0] || "unknown arch")}
+      ${meta.license ? badge(meta.license, "license") : ""}
+      ${meta.pipeline_tag ? badge(meta.pipeline_tag) : ""}
+      ${meta.model_type ? badge(meta.model_type) : ""}
+      <span class="muted" style="font-size:12px;margin-left:6px">
+        ${fmtBytes(m.bytes)} · ${m.file_count} files · used ${m.usage.uses}×
+      </span>
+    </div>
+    <div style="margin-bottom:16px">
+      <button class="btn primary" id="btn-use">Record use</button>
+      <button class="btn" id="btn-download">Download variant…</button>
+      <button class="btn danger" id="btn-delete">Delete model…</button>
+      <span class="muted mono-cell" style="margin-left:10px">${h(m.path)}</span>
+    </div>
+    <div class="tabs">
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="readme">README</button>
+    </div>
+    <div id="tab-overview">
+      <div class="panel"><h2>Quantization variants</h2>
+        <table class="tbl">
+          <thead><tr><th>quant</th><th class="num">size</th><th class="num">files</th><th>weights</th><th>path</th><th></th></tr></thead>
+          <tbody>${quantRows}</tbody>
+        </table>
+      </div>
+    </div>
+    <div id="tab-readme" style="display:none">
+      <div class="panel"><div class="md-body" id="md-body"><span class="muted">loading…</span></div></div>
+    </div>`;
+
+  // tabs
+  view.querySelectorAll(".tabs button").forEach((b) => {
+    b.addEventListener("click", () => {
+      view.querySelectorAll(".tabs button").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      $("#tab-overview").style.display = b.dataset.tab === "overview" ? "" : "none";
+      $("#tab-readme").style.display = b.dataset.tab === "readme" ? "" : "none";
+      if (b.dataset.tab === "readme" && !$("#md-body").dataset.loaded) loadReadme(m.repo_id);
+    });
+  });
+
+  // actions
+  $("#btn-use").addEventListener("click", () => useModal(m));
+  $("#btn-download").addEventListener("click", () => downloadModal(m.repo_id, m.quants.filter((q) => q !== "root")));
+  $("#btn-delete").addEventListener("click", () => deleteModal(m.provider, m.name, null));
+  view.querySelectorAll("[data-del-quant]").forEach((b) => {
+    b.addEventListener("click", () => deleteModal(m.provider, m.name, b.dataset.delQuant));
+  });
+}
+
+async function loadReadme(repoId) {
+  const el = $("#md-body");
+  try {
+    const d = await api(`/api/library/models/${encodeURIComponent(repoId)}/readme`);
+    el.dataset.loaded = "1";
+    el.innerHTML = d.html || "<span class='muted'>empty README</span>";
+  } catch (e) {
+    el.innerHTML = `<span class="muted">README unavailable: ${h(e.message)}</span>`;
+  }
+}
+
+function useModal(m) {
+  modal(`
+    <h3>Record usage — ${h(m.repo_id)}</h3>
+    <div class="row"><label>kind</label>
+      <select id="u-kind">
+        <option value="load">load (inference run)</option>
+        <option value="reference">reference</option>
+        <option value="benchmark">benchmark</option>
+        <option value="export">export</option>
+      </select></div>
+    <div class="row"><label>quant (optional)</label>
+      <select id="u-quant"><option value="">—</option>
+        ${m.quants.map((q) => `<option>${h(q)}</option>`).join("")}</select></div>
+    <div class="row"><label>engine (optional)</label>
+      <input id="u-engine" placeholder="vllm, llama.cpp, …"></div>
+    <div class="row"><label>note (optional)</label>
+      <input id="u-note" placeholder="what was it used for?"></div>
+    <div class="actions">
+      <button class="btn" onclick="closeModal()">Cancel</button>
+      <button class="btn primary" id="u-save">Record</button>
+    </div>`);
+  $("#u-save").addEventListener("click", async () => {
+    await api(`/api/library/models/${encodeURIComponent(m.provider)}/${encodeURIComponent(m.name)}/usage`, {
+      method: "POST",
+      body: {
+        kind: $("#u-kind").value,
+        quant: $("#u-quant").value || null,
+        engine: $("#u-engine").value || null,
+        note: $("#u-note").value || null,
+      },
+    });
+    closeModal();
+    toast("✓ usage recorded", "success");
+    modelPage(m.provider, m.name);
+  });
+}
+
+async function downloadModal(repoId, knownQuants) {
+  modal(`<h3>Download ${h(repoId)}</h3><div class="muted">loading hub info…</div>`);
+  let info;
+  try {
+    info = await api(`/api/hub/models/${encodeURIComponent(repoId)}`);
+  } catch (e) {
+    modal(`<h3>Download ${h(repoId)}</h3><div class="warn-line">${h(e.message)}</div>
+      <div class="actions"><button class="btn" onclick="closeModal()">Close</button></div>`);
+    return;
+  }
+  const quants = [...new Set(info.files.map((f) => f.quant).filter(Boolean))].sort();
+  const filesByQuant = (q) => info.files.filter((f) => !q || (f.quant === q) || f.name.toLowerCase().includes(q.toLowerCase()));
+  let current = null;
+
+  const render = () => {
+    const files = filesByQuant(current);
+    const total = files.reduce((s, f) => s + (f.size || 0), 0);
+    modal(`
+      <h3>Download ${h(repoId)}</h3>
+      <div class="row"><label>quantization variant</label>
+        <select id="d-quant">
+          <option value="">full repository (${fmtBytes(info.total_size)})</option>
+          ${quants.map((q) => `<option value="${h(q)}" ${q === current ? "selected" : ""}>${h(q)}</option>`).join("")}
+        </select></div>
+      <div class="row muted" style="font-size:12.5px">
+        ${files.length} files · ${fmtBytes(total)} · target <code>/trunk/ai/huggingface/models/${h(repoId)}${current ? "/" + h(current) : ""}</code>
+      </div>
+      <div class="warn-line">Disk is pre-checked server-side. Free space is limited — pick a quant when possible.</div>
+      <div class="actions">
+        <button class="btn" onclick="closeModal()">Cancel</button>
+        <button class="btn primary" id="d-go">Download</button>
+      </div>`);
+    $("#d-quant").addEventListener("change", (e) => { current = e.target.value || null; render(); });
+    $("#d-go").addEventListener("click", async () => {
+      try {
+        await api("/api/hub/download", { method: "POST", body: { repo_id: repoId, quant: current } });
+        closeModal();
+        toast(`✓ download queued: ${repoId}${current ? " (" + current + ")" : ""}`, "success");
+        location.hash = "#/jobs";
+      } catch { /* toast already shown */ }
+    });
+  };
+  render();
+}
+
+function deleteModal(provider, name, quant) {
+  const leaf = quant || name;
+  const what = quant ? `${provider}/${name}/${quant}` : `${provider}/${name}`;
+  modal(`
+    <h3>Delete ${h(what)}</h3>
+    <div class="warn-line">This permanently removes the files from the library and frees disk. This cannot be undone.</div>
+    <div class="row"><label>Type <strong>${h(leaf)}</strong> to confirm</label>
+      <input id="del-confirm" autocomplete="off" placeholder="${h(leaf)}"></div>
+    <div class="actions">
+      <button class="btn" onclick="closeModal()">Cancel</button>
+      <button class="btn danger" id="del-go" disabled>Delete</button>
+    </div>`);
+  const input = $("#del-confirm");
+  const go = $("#del-go");
+  input.addEventListener("input", () => { go.disabled = input.value.trim() !== leaf; });
+  go.addEventListener("click", async () => {
+    const path = quant
+      ? `/api/library/models/${encodeURIComponent(provider)}/${encodeURIComponent(name)}/quants/${encodeURIComponent(quant)}?confirm=${encodeURIComponent(leaf)}`
+      : `/api/library/models/${encodeURIComponent(provider)}/${encodeURIComponent(name)}?confirm=${encodeURIComponent(leaf)}`;
+    const d = await api(path, { method: "DELETE" });
+    closeModal();
+    toast(`✓ deleted — freed ${d.freed_gb} GB`, "success");
+    if (quant) modelPage(provider, name);
+    else { libraryCache = null; location.hash = "#/library"; }
+  });
+}
+
+/* ---------- discover ---------- */
+
+async function discoverPage() {
+  view.innerHTML = `
+    <div class="page-title"><h1>Discover</h1>
+      <span class="sub">search the Hub, pull into the local library</span></div>
+    <input class="search-input" id="hub-q" placeholder="search huggingface models…">
+    <div id="hub-results"><div class="panel"><h2>Trending</h2><div id="trending-body"><span class="muted">loading…</span></div></div></div>`;
+
+  const renderResults = (results, title) => `
+    <div class="panel"><h2>${title}</h2>
+      <table class="tbl">
+        <thead><tr><th>model</th><th class="num">downloads</th><th class="num">likes</th><th>pipeline</th><th>tags</th><th></th></tr></thead>
+        <tbody>
+          ${results.map((r) => `
+            <tr>
+              <td><a href="https://huggingface.co/${h(r.id)}" target="_blank" rel="noopener">${h(r.id)}</a></td>
+              <td class="num">${fmtNum(r.downloads)}</td>
+              <td class="num">${fmtNum(r.likes)}</td>
+              <td>${h(r.pipeline_tag || "—")}</td>
+              <td class="muted" style="font-size:11.5px">${(r.tags || []).slice(0, 3).map((t) => h(t)).join(", ")}</td>
+              <td class="num"><button class="btn small primary" data-dl="${h(r.id)}">download</button></td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>`;
+
+  const wire = () => {
+    document.querySelectorAll("[data-dl]").forEach((b) => {
+      b.addEventListener("click", () => downloadModal(b.dataset.dl, []));
+    });
+  };
+
+  try {
+    const trending = await api("/api/hub/trending?limit=12");
+    $("#trending-body").outerHTML = renderResults(trending.results, "Trending");
+    wire();
+  } catch { $("#trending-body").textContent = "unavailable"; }
+
+  let debounce = null;
+  $("#hub-q").addEventListener("input", (e) => {
+    clearTimeout(debounce);
+    debounce = setTimeout(async () => {
+      const q = e.target.value.trim();
+      if (!q) return;
+      try {
+        const d = await api(`/api/hub/search?q=${encodeURIComponent(q)}&limit=20`);
+        const old = $("#hub-results");
+        old.innerHTML = renderResults(d.results, `Results for “${h(q)}”`);
+        wire();
+      } catch { /* toast shown */ }
+    }, 350);
+  });
+}
+
+/* ---------- jobs ---------- */
+
+async function jobsPage() {
+  view.innerHTML = `<div class="page-title"><h1>Download jobs</h1></div><div id="jobs-body"><div class="empty">loading…</div></div>`;
+  const tick = async () => {
+    let jobs;
+    try { jobs = (await api("/api/jobs", { silent: true })).jobs; } catch { return; }
+    const active = jobs.some((j) => j.status === "queued" || j.status === "downloading");
+    $("#jobs-body").innerHTML = jobs.length === 0
+      ? `<div class="empty">no jobs yet — download something from Discover</div>`
+      : `<table class="tbl">
+          <thead><tr><th>id</th><th>repo</th><th>quant</th><th>status</th><th style="width:24%">progress</th><th class="num">speed</th><th>started</th><th></th></tr></thead>
+          <tbody>
+            ${jobs.map((j) => {
+              const cls = { done: "green", failed: "red", cancelled: "amber" }[j.status] || "";
+              const st = { done: "ok", failed: "danger", cancelled: "warn" }[j.status] || "";
+              return `
+              <tr>
+                <td class="mono-cell">${h(j.id)}</td>
+                <td><a href="https://huggingface.co/${h(j.repo_id)}" target="_blank" rel="noopener">${h(j.repo_id)}</a></td>
+                <td>${j.quant ? badge(j.quant, "quant") : '<span class="muted">full</span>'}</td>
+                <td>${badge(j.status, st)}${j.error ? `<div class="muted" style="font-size:11.5px;max-width:260px">${h(j.error)}</div>` : ""}</td>
+                <td>${bar(j.pct, cls)}<div class="muted" style="font-size:11.5px;margin-top:2px">${j.pct.toFixed(1)}% · ${fmtBytes(j.done_bytes)} / ${fmtBytes(j.total_bytes)} · files ${j.files_done}/${j.files_total}</div></td>
+                <td class="num">${j.speed_bps ? fmtBytes(j.speed_bps) + "/s" : "—"}</td>
+                <td class="muted">${fmtWhen(j.started_at)}</td>
+                <td class="num">
+                  ${j.status === "queued" || j.status === "downloading"
+                    ? `<button class="btn small danger" data-cancel="${h(j.id)}">cancel</button>`
+                    : `<button class="btn small" data-retry="${h(j.id)}">retry</button>`}
+                </td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>`;
+    document.querySelectorAll("[data-cancel]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        await api(`/api/jobs/${b.dataset.cancel}/cancel`, { method: "POST" });
+        toast("cancel requested", "success");
+        tick();
+      }));
+    document.querySelectorAll("[data-retry]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        try {
+          await api(`/api/jobs/${b.dataset.retry}/retry`, { method: "POST" });
+          toast("requeued", "success");
+          tick();
+        } catch { /* shown */ }
+      }));
+    setRefresh(tick, active ? 2000 : 15000);
+  };
+  await tick();
+}
+
+/* ---------- system ---------- */
+
+async function systemPage() {
+  view.innerHTML = `<div class="page-title"><h1>System</h1><span class="sub">host snapshot</span></div><div id="sys-body"><div class="empty">loading…</div></div>`;
+  const tick = async () => {
+    let d;
+    try { d = await api("/api/system", { silent: true }); } catch { return; }
+    const gpuCards = d.gpus.filter((g) => !g.error).map((g) => {
+      const memPct = g.mem_total_mb ? (g.mem_used_mb / g.mem_total_mb) * 100 : 0;
+      const procs = (g.procs || []).map((p) => `
+        <div class="proc"><span>pid ${p.pid}</span>
+        <span class="cmd" title="${h(p.cmd)}">${h(p.cmd)}</span>
+        <span>${fmtBytes(p.mem_mb * 1e6)}</span></div>`).join("");
+      return `
+        <div class="gpu-card">
+          <div class="name">GPU ${g.index} · ${h(g.name)}</div>
+          ${bar(memPct)}
+          <div class="stat-row" style="margin-top:6px"><span>mem ${fmtBytes(g.mem_used_mb * 1e6)} / ${fmtBytes(g.mem_total_mb * 1e6)}</span>
+            <span>util ${g.util_pct.toFixed(0)}%</span><span>${g.temp_c.toFixed(0)}°C</span><span>${g.power_w.toFixed(0)}W</span></div>
+          ${procs ? `<div class="gpu-procs">${procs}</div>` : `<div class="gpu-procs muted">no compute processes</div>`}
+        </div>`;
+    }).join("") || '<div class="muted">nvidia-smi unavailable</div>';
+
+    const mounts = d.disks.mounts.filter((m) => m.interesting).map((m) => `
+      <tr>
+        <td class="mono-cell">${h(m.mount)}</td>
+        <td class="mono-cell muted">${h(m.filesystem)}</td>
+        <td class="num">${fmtBytes(m.size_bytes)}</td>
+        <td class="num">${fmtBytes(m.used_bytes)}</td>
+        <td class="num">${fmtBytes(m.avail_bytes)}</td>
+        <td style="width:30%">${bar(m.use_pct, m.use_pct > 95 ? "red" : m.use_pct > 85 ? "amber" : "green")}
+          <div class="muted" style="font-size:11.5px;margin-top:2px">${m.use_pct}%</div></td>
+      </tr>`).join("");
+
+    const lib = d.library_disk;
+    const cr = d.cpu_ram;
+
+    $("#sys-body").innerHTML = `
+      <div class="grid-cards">
+        <div class="card"><div class="label">CPU</div><div class="value" style="font-size:15px">${h(cr.model || "unknown")}</div>
+          <div class="hint">${cr.cores} cores · load ${(cr.load || []).map((x) => x.toFixed(2)).join(" / ") || "—"}</div></div>
+        <div class="card"><div class="label">RAM</div><div class="value">${fmtBytes(cr.mem_total_bytes)}</div>
+          <div class="hint">${cr.mem_used_pct ?? "?"}% used</div>
+          ${bar(cr.mem_used_pct || 0)}</div>
+        <div class="card"><div class="label">Library disk</div><div class="value">${fmtBytes(lib.free_bytes)} free</div>
+          <div class="hint">models occupy ${fmtBytes(lib.used_by_models_bytes)} (logical)</div></div>
+      </div>
+      <div class="panel"><h2>GPUs & consumers</h2><div class="gpu-grid">${gpuCards}</div></div>
+      <div class="panel"><h2>Disks</h2>
+        <table class="tbl">
+          <thead><tr><th>mount</th><th>fs</th><th class="num">size</th><th class="num">used</th><th class="num">avail</th><th>use</th></tr></thead>
+          <tbody>${mounts}</tbody>
+        </table>
+      </div>`;
+    setRefresh(tick, 5000);
+  };
+  await tick();
+}
+
+/* ---------- boot ---------- */
+
+initTopbar();
+route();

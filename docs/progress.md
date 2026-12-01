@@ -14,7 +14,7 @@
 | M0 · scaffold + docs | ✅ done | repo, uv project, docs, AGENTS.md; `uv sync` verified on py3.14 |
 | M1 · server core | ✅ done | smoke 8/8 + live E2E: download→layout→usage→delete; see Session 1b notes |
 | M2 · CLI client | ✅ done | 16 commands, `--json` everywhere (global + per-command); safety paths verified |
-| M3 · web UI | ⬜ | dashboard, library nav, model page, discover, jobs, system |
+| M3 · web UI | ✅ done | dashboard, library browser, model page + README, discover, jobs, system; static checks pass (no headless browser on box for visual pass) |
 | M4 · E2E verification | ✅ done (early) | tiny-model download → verify → usage → delete performed live during M1 |
 | M5 · merge + docs sweep | ⬜ | final merge, docs sweep, tag v0.1.0 |
 
@@ -22,13 +22,16 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
 
 ## Next up (exact, for the resuming session)
 
-1. **M3 — web UI** (`web/`): zero-build SPA (index.html + app.css + app.js), server
-   already injects theme CSS vars into index.html at `/`. Pages: dashboard
-   (library totals, disk posture, GPU cards, recent activity), library browser
-   (provider sidebar + model cards + quant badges), model detail (quants table +
-   actions, files, rendered README), discover (search + trending + download
-   buttons), jobs (progress bars + cancel), system. Fetches `/api/*` JSON only.
-2. Update `docs/progress.md` at session end; merge to main when verified.
+1. **Optional polish (M5)**:
+   - Visual pass on the web UI with a real browser (none available on this box —
+     static checks only: `node --check web/app.js` + id cross-check).
+   - `pensive-ai-research` integration when that repo exists: `/api/inference/*`
+     namespace design already sketched in architecture.md §Extension points; the
+     model detail API already exposes absolute local paths per quant.
+   - Consider surfacing `~/.cache/huggingface` (84 GB legacy hub cache) as a
+     secondary read-only root via `extra_roots`.
+   - Tag v0.1.0.
+2. Update `docs/progress.md` at session end; keep `main` green.
 
 ## Decisions
 
@@ -151,4 +154,20 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   runtime test); wrapper-dict shape mismatches between emit() and renderers were the
   recurring CLI bug class — final file written in one clean pass.
 - **Next step**: M3 web UI per "Next up" above.
+
+### 2026-12-01 · Session 1d (M3 web UI)
+
+- Built zero-build SPA: `web/index.html` (shell + theme injection point),
+  `web/app.css` (all colors via `--c-*` vars from theme.json — no hardcoded
+  colors), `web/app.js` (hash router, 6 views: dashboard w/ GPU cards + disk
+  posture + top providers, library w/ provider sidebar + searchable model cards,
+  model page w/ quant table + guarded delete + usage recording + rendered README
+  tab, discover w/ search + trending + quant-picker download modal, jobs w/ live
+  progress + cancel/retry, system w/ auto-refresh).
+- Verified via HTTP: theme vars injected into `/`, static assets 200, SPA fallback
+  200, `/api/*` 404s stay JSON; `node --check web/app.js` passes; all 28 DOM ids
+  referenced by app.js exist (static cross-check). No headless browser on box →
+  visual pass deferred (noted in Next up).
+- Added `config.example.toml`.
+- **Next step**: optional M5 polish (see Next up); tag v0.1.0 when satisfied.
 - **Next step**: M1 server core in worktree `core-server` (see Next up).
