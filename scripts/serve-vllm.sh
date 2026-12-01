@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Serve a locally-downloaded model with vLLM (docker) using the base-model recipe.
 #
-# Default: ccore/Inkling-2-Mini-3D-Coder (LoRA fine-tune of
-# thinkingmachines/Inkling-2-Mini, merged safetensors) with the base recipe:
+# Default: thinkingmachines/Inkling-2-Mini (NVFP4/MXFP8 MoE, 19 GB) with its
+# official recipe:
 #   --tensor-parallel-size 1
 #   --reasoning-parser inkling
-#   --speculative-config dspark (7 tokens, probabilistic)
+#   --speculative-config dspark (7 tokens, probabilistic; uses local mtp.safetensors)
 #
+# NOTE: ccore/Inkling-2-Mini-3D-Coder (the LoRA fine-tune) CANNOT be served by
+# vLLM — its merged checkpoint ships BF16 expert weights and vLLM's Inkling2
+# implementation requires NVFP4/MXFP8 experts declared in hf_quant_config.json
+# (which that repo lacks). Use llama.cpp with its GGUF instead, or serve this
+# base model.
 # Usage:
 #   ./scripts/serve-vllm.sh                 # start (detached) with defaults
 #   ./scripts/serve-vllm.sh stop            # stop the container
@@ -14,12 +19,12 @@
 #   MODEL_DIR=... SERVED_NAME=... ./scripts/serve-vllm.sh
 set -euo pipefail
 
-MODEL_DIR="${MODEL_DIR:-/trunk/ai/huggingface/models/ccore/Inkling-2-Mini-3D-Coder}"
+MODEL_DIR="${MODEL_DIR:-/trunk/ai/huggingface/models/thinkingmachines/Inkling-2-Mini}"
 CONTAINER="${CONTAINER:-inkling-vllm}"
 PORT="${PORT:-8000}"
 GPU="${GPU:-0}"                       # TP=1 per recipe -> single GPU (72GB)
 TP="${TP:-1}"
-SERVED_NAME="${SERVED_NAME:-ccore/Inkling-2-Mini-3D-Coder}"
+SERVED_NAME="${SERVED_NAME:-thinkingmachines/Inkling-2-Mini}"
 MAX_LEN="${MAX_LEN:-65536}"           # README-tested context; raise if KV allows
 IMAGE="${IMAGE:-vllm/vllm-openai:nightly}"
 
