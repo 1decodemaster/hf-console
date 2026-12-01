@@ -48,15 +48,34 @@ in.
 cd /trunk/ai/hf-console
 uv sync                                          # creates .venv from uv.lock
 
-uv run uvicorn server.main:app --host 127.0.0.1 --port 8790   # or: ./scripts/run.sh
+./scripts/run.sh                                 # server on 127.0.0.1:8790
 uv run hf-console status                         # CLI smoke test
-uv run hf-console --help
 ```
 
 - Web UI: <http://127.0.0.1:8790/>
 - API docs: <http://127.0.0.1:8790/docs>
 
-Remote access: start the server with `--host 0.0.0.0` and set an API key
+### CLI examples
+
+```bash
+uv run hf-console tree                           # providers → sizes
+uv run hf-console list bartowski                 # models of one provider
+uv run hf-console show Qwen/Qwen3.8-27B          # quants, paths, usage
+uv run hf-console readme Qwen/Qwen3.8-27B        # model card, rendered in terminal
+uv run hf-console search "gguf 8b" --limit 10    # hub discovery
+uv run hf-console download bartowski/Hy3-GGUF --quant Q6_K --wait
+uv run hf-console jobs --watch                   # live progress
+uv run hf-console use Qwen/Qwen3.8-27B --engine vllm   # record usage
+uv run hf-console metrics                        # usage + disk posture
+uv run hf-console system                         # GPUs, disks, CPU/RAM
+uv run hf-console delete bartowski/Hy3-GGUF --quant Q4_K_M   # typed confirmation
+```
+
+Every command also accepts `--json` (before or after the command) for scripting and
+agents. Point the CLI at a remote console with `HF_CONSOLE_URL` /
+`--url`, authenticate with `HF_CONSOLE_API_KEY`.
+
+Remote access: start the server with `HOST=0.0.0.0` and set an API key
 (`HF_CONSOLE_API_KEY=...`); the CLI picks it up from the same env var or
 `config.toml`.
 
