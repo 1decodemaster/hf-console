@@ -330,3 +330,21 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   truncate mid-reasoning — the main reason reproduction failed), pinned seeds
   64–67 at temp 0.9, and the fine-tune endpoint (:8001) not the base (:8000).
 - **Next step**: unchanged (M5 polish list).
+
+### 2026-12-01 · Session 1m (context/maxed-out serving per user request)
+
+- llama.cpp (GPU 1): context raised **65536 → 1048576 (the model's true max)** —
+  fits because the arch is hybrid-attention (KV ≈ 32 KB/token); GPU 1 now at
+  63.4/73.4 GB with ~10 GB headroom. Added `--jinja` (explicit) and
+  `-n $((CTX/2))` → server-side default output cap = 524,288 tokens.
+- vLLM (GPU 0): max-model-len **65536 → 120000** — model max is 1M but GPU 0's
+  KV pool is the binding constraint. Interesting: the pool *grew* from 126,026
+  to 208,965 tokens with the larger max-len (smaller CUDA-graph capture
+  footprint freed VRAM). Kept 120K deliberately: 1.74× concurrency (two
+  simultaneous 120K requests) beats one ~200K request, and pool size is noisy
+  across restarts — raising further means re-measuring per restart.
+- vLLM has no server-side default-output flag — per-request `max_tokens` 60000
+  (= half of ctx) documented in the script.
+- Both verified generating post-change (smoke 120-token requests; reasoning
+  parsers active on both). Both containers `--restart unless-stopped` (reserved).
+- **Next step**: unchanged (M5 polish list).
