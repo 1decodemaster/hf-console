@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -91,6 +93,52 @@ def delete_model(provider: str, model: str, confirm: str, request: Request):
 @router.delete("/models/{provider}/{model}/quants/{quant}")
 def delete_quant(provider: str, model: str, quant: str, confirm: str, request: Request):
     root = request.app.state.cfg.library_root
+    mdir = model_dir(root, provider, model)
+    if mdir is None:
+        raise HTTPException(404, f"model not found: {provider}/{model}")
+
+    if quant == "root":
+        # pseudo-variant: weights sit directly in the model dir, no physical
+        # <model>/root/ exists — handle both shapes explicitly
+        if confirm != "root":
+            raise HTTPException(400, "confirm must equal 'root' for the root variant")
+        qdirs = set(lib.quant_subdirs(mdir))
+        if not qdirs:
+            # root is the model's ONLY variant → deleting it removes the model
+            freed = lib.dir_size(mdir)
+            shutil.rmtree(mdir)
+            request.app.state.db.record_delete(provider, model, "root", freed, str(mdir))
+            return {
+                "ok": True,
+                "deleted": str(mdir),
+                "freed_bytes": freed,
+                "freed_gb": round(freed / 1e9, 2),
+                "at": time.time(),
+            }
+        # mixed model: remove root-bucket content, keep the quant dirs
+        freed = 0
+        for entry in os.scandir(mdir):
+            if entry.name.startswith(".") or entry.name in qdirs:
+                continue
+            p = Path(entry.path)
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    freed += lib.dir_size(p)
+                    shutil.rmtree(p)  # symlinks never reach here (is_dir False)
+                elif entry.is_file(follow_symlinks=False):
+                    freed += entry.stat(follow_symlinks=False).st_size
+                    p.unlink()  # removes the symlink itself, never the target
+            except OSError as e:
+                raise HTTPException(500, f"failed removing {p.name}: {e}")
+        request.app.state.db.record_delete(provider, model, "root", freed, str(mdir))
+        return {
+            "ok": True,
+            "deleted": f"{mdir} (root variant; quant dirs kept: {', '.join(sorted(qdirs))})",
+            "freed_bytes": freed,
+            "freed_gb": round(freed / 1e9, 2),
+            "at": time.time(),
+        }
+
     if quant_dir(root, provider, model, quant) is None:
         raise HTTPException(404, f"quant not found: {provider}/{model}/{quant}")
     return _do_delete(request, [provider, model, quant], confirm)

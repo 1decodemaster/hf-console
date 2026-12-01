@@ -42,6 +42,7 @@ docker rm -f "$CONTAINER" 2>/dev/null || true
 ARGS=(-m /models/gguf/Inkling-2-Mini-3D-Coder-Q8_0.gguf
       -ngl 99
       -c "$CTX"
+      -np 1
       --host 0.0.0.0 --port 8080
       --alias "$ALIAS"
       --metrics)

@@ -93,7 +93,12 @@ def generate(slug, seed, temperature, prompt):
 
 
 if __name__ == "__main__":
+    import sys
+
+    only = set(sys.argv[1:])  # optional: rerun specific slugs
     for slug, seed, temp, prompt in SAMPLES:
+        if only and slug not in only:
+            continue
         print(f"→ {slug} (seed {seed}, temp {temp}) …", flush=True)
         try:
             stats = generate(slug, seed, temp, prompt)

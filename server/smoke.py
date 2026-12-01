@@ -116,6 +116,66 @@ def _readme():
     return "rewrite + sanitize ok"
 
 
+@check("delete-root-variant")
+def _delete_root_variant():
+    """The 'root' pseudo-quant must be deletable: root-only → whole model;
+    mixed → loose files removed, quant dirs kept. Synthetic temp library."""
+    import shutil as sh
+    import tempfile
+
+    from .config import Config
+    from .main import create_app
+    from fastapi.testclient import TestClient
+
+    tmp = Path(tempfile.mkdtemp(prefix="hfc-del-test-"))
+    try:
+        root = tmp / "lib"
+        # case 1: root-only model (weights directly in the model dir)
+        m1 = root / "provA" / "solo"
+        m1.mkdir(parents=True)
+        (m1 / "model.safetensors").write_bytes(b"x" * 1000)
+        (m1 / "config.json").write_text("{}")
+        # case 2: mixed model (loose files AND quant dirs — note: a subdir with
+        # weight files counts as a quant variant by the scanner's rule, so
+        # adapter/ is a variant too, not loose content)
+        m2 = root / "provB" / "mixed"
+        (m2 / "Q8_0").mkdir(parents=True)
+        (m2 / "Q8_0" / "w.gguf").write_bytes(b"x" * 2000)
+        (m2 / "adapter").mkdir()
+        (m2 / "adapter" / "adapter_model.safetensors").write_bytes(b"x" * 300)
+        (m2 / "shard-00001.safetensors").write_bytes(b"y" * 500)
+        (m2 / "README.md").write_text("hi")
+
+        cfg = Config(library_root=root, db_path=tmp / "t.db", web_dir=tmp / "no-web")
+        app = create_app(cfg)
+        with TestClient(app) as client:
+            r = client.delete(
+                "/api/library/models/provA/solo/quants/root", params={"confirm": "root"}
+            )
+            assert r.status_code == 200, r.text
+            assert not m1.exists(), "root-only model should be fully removed"
+
+            r = client.delete(
+                "/api/library/models/provB/mixed/quants/root", params={"confirm": "root"}
+            )
+            assert r.status_code == 200, r.text
+            assert (m2 / "Q8_0" / "w.gguf").is_file(), "quant dir must survive"
+            assert (m2 / "adapter" / "adapter_model.safetensors").is_file(), \
+                "weight-bearing subdir is a quant variant — survives"
+            assert not (m2 / "shard-00001.safetensors").exists()
+            assert not (m2 / "README.md").exists()
+            body = r.json()
+            assert body["freed_bytes"] == 502, body  # shard(500) + README(2)
+            # safety rails still hold
+            r = client.delete(
+                "/api/library/models/provB/mixed/quants/root", params={"confirm": "WRONG"}
+            )
+            assert r.status_code == 400
+        return "root-only→model gone; mixed→loose freed, quant kept; confirm guard ok"
+    finally:
+        sh.rmtree(tmp, ignore_errors=True)
+
+
 @check("hub-import")
 def _hub():
     from .hub import Hub  # noqa: F401
@@ -124,7 +184,8 @@ def _hub():
 
 
 def main() -> int:
-    for fn in (_config, _theme, _db, _scan, _paths, _system, _readme, _hub):
+    for fn in (_config, _theme, _db, _scan, _paths, _system, _readme,
+               _delete_root_variant, _hub):
         fn()
     width = max(len(n) for n, _, _ in CHECKS)
     failed = 0

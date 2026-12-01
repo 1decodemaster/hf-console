@@ -242,6 +242,39 @@ def scan_library(root: Path) -> dict:
 scan_model = _scan_model
 
 
+def quant_subdirs(model_dir: Path) -> list[str]:
+    """First-level subdirs that contain weight files (the quant variants on disk).
+
+    The scanner's quant detection, exposed for the delete path — 'root' is the
+    pseudo-variant for everything NOT in these dirs.
+    """
+    out = []
+    try:
+        entries = list(os.scandir(model_dir))
+    except OSError:
+        return out
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            if entry.is_dir(follow_symlinks=False) and _dir_has_weights(entry.path):
+                out.append(entry.name)
+        except OSError:
+            continue
+    return sorted(out)
+
+
+def root_variant_files(model_dir: Path) -> list[tuple[str, int]]:
+    """(relpath, size) attributed to the 'root' pseudo-variant — files NOT under
+    a quant subdir (dotfiles skipped, matching the scanner's attribution)."""
+    qdirs = set(quant_subdirs(model_dir))
+    return [
+        (rel, size)
+        for rel, size in _walk_files(str(model_dir), maxdepth=3)
+        if rel.split("/", 1)[0] not in qdirs
+    ]
+
+
 def resolve_within(root: Path, *parts: str) -> Path | None:
     """Resolve root/parts, guaranteeing the result stays strictly inside root.
 

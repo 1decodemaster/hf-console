@@ -294,3 +294,22 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   on GPU 0, llama-server 29.6 GB on GPU 1. Usage events recorded for both models.
 - **Next step**: unchanged (M5 polish list); both servers auto-restart via
   docker `--restart unless-stopped` + systemd console service.
+
+### 2026-12-01 · Session 1k (root-variant delete fix + llama.cpp slot fix)
+
+- User-reported: deleting root-only models (e.g. `nvidia/GLM-5.2-NVFP4`, 464.9 GB,
+  quants=['root']) failed — "quant not found …/root". Root cause: 'root' is the
+  scanner's pseudo-variant (weights directly in the model dir) but the delete
+  endpoint looked for a physical `<model>/root/` dir.
+- Fix (server): `DELETE /quants/root` now handles both shapes — root-only model →
+  removes the whole model (confirm='root'); mixed model → removes the root-bucket
+  content (loose files + non-weight subdirs), keeps quant dirs, reports which
+  survived. Symlink-safe (is_dir(follow_symlinks=False) → unlink of the link
+  itself). New smoke check `delete-root-variant` covers both shapes + the confirm
+  guard on a synthetic temp library (9/9). Rehosted via systemd restart; live
+  model verified.
+- llama.cpp sample-02 500 root cause: 4 KV slots × 65536 ctx over-subscribed KV
+  ("failed to prepare attention base ubatches", "Context size exceeded"). Fixed
+  with `-np 1` (full context, one generation at a time); `generate-samples.py`
+  now accepts slug args for single reruns. Retry in flight.
+- **Next step**: report sample-02 result; M5 polish list unchanged.
