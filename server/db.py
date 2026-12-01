@@ -124,13 +124,15 @@ class Database:
         return dict(row) if row else None
 
     def get_job(self, job_id: str) -> dict | None:
-        row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return dict(row) if row else None
 
     def list_jobs(self, limit: int = 100) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def reconcile_stale_jobs(self) -> int:
@@ -192,47 +194,53 @@ class Database:
             self._conn.commit()
 
     def deletes_recent(self, limit: int = 20) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT * FROM delete_events ORDER BY ts DESC LIMIT ?", (limit,)
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM delete_events ORDER BY ts DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def usage_for_model(self, provider: str, model: str) -> dict:
-        row = self._conn.execute(
-            "SELECT COUNT(*) AS uses, MAX(ts) AS last_used FROM usage_events"
-            " WHERE provider=? AND model=?",
-            (provider, model),
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS uses, MAX(ts) AS last_used FROM usage_events"
+                " WHERE provider=? AND model=?",
+                (provider, model),
+            ).fetchone()
         return {"uses": row["uses"] or 0, "last_used": row["last_used"]}
 
     def usage_top(self, limit: int = 10) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT provider, model, COUNT(*) AS uses, MAX(ts) AS last_used"
-            " FROM usage_events GROUP BY provider, model ORDER BY uses DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT provider, model, COUNT(*) AS uses, MAX(ts) AS last_used"
+                " FROM usage_events GROUP BY provider, model ORDER BY uses DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def usage_recent(self, limit: int = 20) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT * FROM usage_events ORDER BY ts DESC LIMIT ?", (limit,)
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM usage_events ORDER BY ts DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def downloads_series(self, days: int = 30) -> list[dict]:
-        since = time.time() - days * 86400
-        rows = self._conn.execute(
-            "SELECT date(ts, 'unixepoch') AS day, COUNT(*) AS count,"
-            " COALESCE(SUM(bytes), 0) AS bytes"
-            " FROM download_events WHERE ts > ? GROUP BY day ORDER BY day",
-            (since,),
-        ).fetchall()
+        with self._lock:
+            since = time.time() - days * 86400
+            rows = self._conn.execute(
+                "SELECT date(ts, 'unixepoch') AS day, COUNT(*) AS count,"
+                " COALESCE(SUM(bytes), 0) AS bytes"
+                " FROM download_events WHERE ts > ? GROUP BY day ORDER BY day",
+                (since,),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def download_recent(self, limit: int = 20) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT * FROM download_events ORDER BY ts DESC LIMIT ?", (limit,)
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM download_events ORDER BY ts DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [dict(r) for r in rows]
 
     # -- kv -----------------------------------------------------------------
@@ -247,7 +255,8 @@ class Database:
             self._conn.commit()
 
     def kv_get(self, key: str, default=None):
-        row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
         if not row:
             return default
         try:

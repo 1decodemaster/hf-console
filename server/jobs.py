@@ -133,7 +133,13 @@ class DownloadManager:
         job = self.db.get_job(job_id)
         if not job:
             raise KeyError(f"unknown job {job_id}")
-        if job["status"] in ("queued", "downloading"):
+        if job["status"] == "queued":
+            # never entered a worker's tqdm loop — mark cancelled right away
+            self.db.update_job(
+                job_id, status="cancelled", error="cancelled before start",
+                finished_at=time.time(),
+            )
+        elif job["status"] == "downloading":
             self._cancel.add(job_id)
             self.db.update_job(job_id, error="cancel requested")
         return self.job_view(self.db.get_job(job_id))
@@ -148,6 +154,14 @@ class DownloadManager:
 
     def list_jobs(self) -> list[dict]:
         return [self.job_view(j) for j in self.db.list_jobs()]
+
+    def health(self) -> dict:
+        """Worker/queue liveness for diagnosability (no py-spy needed next time)."""
+        return {
+            "queue_depth": self._queue.qsize(),
+            "workers_alive": sum(1 for t in self._workers if t.is_alive()),
+            "workers_total": len(self._workers),
+        }
 
     # -- progress shaping ------------------------------------------------------
 
@@ -232,6 +246,8 @@ class DownloadManager:
         job = self.db.get_job(job_id)
         if not job:
             return
+        if job["status"] != "queued":
+            return  # stale queue entry (cancelled/deduped while waiting)
         repo_id, quant = job["repo_id"], job["quant"]
         target = Path(job["target_dir"])
         target.mkdir(parents=True, exist_ok=True)

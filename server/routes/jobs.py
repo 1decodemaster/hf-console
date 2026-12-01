@@ -9,7 +9,10 @@ router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 @router.get("")
 def list_jobs(request: Request):
-    return {"jobs": request.app.state.manager.list_jobs()}
+    return {
+        "jobs": request.app.state.manager.list_jobs(),
+        "queue": request.app.state.manager.health(),
+    }
 
 
 @router.post("/{job_id}/cancel")
