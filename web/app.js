@@ -32,13 +32,20 @@ function fmtWhen(ts) {
 }
 
 async function api(path, opts = {}) {
+  const headers = opts.body ? { "Content-Type": "application/json" } : {};
+  const key = localStorage.getItem("hfc_api_key");
+  if (key) headers["Authorization"] = `Bearer ${key}`;
   const res = await fetch(path, {
-    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    headers,
     method: opts.method || "GET",
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   let data = {};
   try { data = await res.json(); } catch { /* empty body */ }
+  if (res.status === 401 && !opts.silent && !opts._retried) {
+    await askForApiKey();
+    return api(path, { ...opts, _retried: true });
+  }
   if (!res.ok) {
     const detail = data.detail || res.statusText;
     if (opts.silent) throw new Error(detail);
@@ -46,6 +53,32 @@ async function api(path, opts = {}) {
     throw new Error(detail);
   }
   return data;
+}
+
+/* one-time API key prompt (server enforces bearer auth when configured) */
+function askForApiKey() {
+  return new Promise((resolve) => {
+    modal(`
+      <h3>API key required</h3>
+      <div class="muted" style="margin-bottom:10px">
+        This console requires an API key. It lives in
+        <code>config.toml</code> on the server host.
+      </div>
+      <div class="row"><label>API key</label>
+        <input id="key-input" autocomplete="off" placeholder="paste API key"></div>
+      <div class="actions">
+        <button class="btn primary" id="key-save">Save</button>
+      </div>`);
+    const input = $("#key-input");
+    input.focus();
+    const save = () => {
+      localStorage.setItem("hfc_api_key", input.value.trim());
+      closeModal();
+      resolve();
+    };
+    $("#key-save").addEventListener("click", save);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
+  });
 }
 
 function toast(msg, kind = "") {
@@ -132,7 +165,6 @@ async function initTopbar() {
     $("#health-dot").title = "server unreachable";
   }
 }
-
 /* ---------- dashboard ---------- */
 
 async function dashboard() {

@@ -79,6 +79,21 @@ Remote access: start the server with `HOST=0.0.0.0` and set an API key
 (`HF_CONSOLE_API_KEY=...`); the CLI picks it up from the same env var or
 `config.toml`.
 
+## Remote access (Tailscale)
+
+The service runs as a systemd user unit (`systemctl --user status hf-console`,
+unit file: `scripts/hf-console.service`) listening on `0.0.0.0:8790` — reachable
+from your tailnet at `http://<host-tailscale-ip>:8790`.
+
+- `/api/*` requires a bearer key: set `api_key` in `config.toml` (gitignored) or
+  `HF_CONSOLE_API_KEY`. The web UI prompts for it once and remembers it in
+  localStorage; the CLI reads it from the env var or the same `config.toml`.
+- For the CLI from another machine:
+  `export HF_CONSOLE_URL=http://<tailscale-ip>:8790 HF_CONSOLE_API_KEY=…`
+- The static UI shell is public by design (contains no data); everything under
+  `/api/*` is gated. For stricter isolation, bind uvicorn to the tailscale IP
+  only (`--host 100.x.y.z`) in the unit file instead of `0.0.0.0`.
+
 ## Repository map
 
 | Path | Purpose |

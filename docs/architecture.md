@@ -109,8 +109,13 @@ theme.json ── single source of design tokens → injected as CSS vars into w
 
 ## Security model
 
-- Binds `127.0.0.1:8790` by default. Remote use = `--host 0.0.0.0` **plus** setting
-  `HF_CONSOLE_API_KEY` (then all `/api/*` require `Authorization: Bearer …`).
+- Listens on `0.0.0.0:8790` when deployed as the systemd user unit
+  (`scripts/hf-console.service`, enabled with linger) — remote access via
+  Tailscale. All `/api/*` routes require `Authorization: Bearer …` **when**
+  `HF_CONSOLE_API_KEY` / `config.toml api_key` is set (it is, in the live
+  deployment); the static UI shell intentionally stays open (no data in it) so
+  the UI can prompt for the key once and store it in localStorage.
+- Stricter alternative: bind uvicorn to the tailscale IP only.
 - Token resolution for HF calls (server-side only): env `HF_TOKEN` → `config.toml`
   → legacy CSV `/trunk/ai/scripts/HF_TOKEN` (CSV rows `name, value`).
 - README renderer: HTML is sanitized (no raw HTML passthrough), images/links

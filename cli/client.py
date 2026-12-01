@@ -16,6 +16,22 @@ class ApiError(Exception):
         super().__init__(f"[{status}] {detail}")
 
 
+def _config_api_key() -> str | None:
+    """Fall back to the repo's config.toml (same box as the server)."""
+    try:
+        import tomllib
+        from pathlib import Path
+
+        p = Path(__file__).resolve().parent.parent / "config.toml"
+        if p.is_file():
+            with open(p, "rb") as f:
+                key = tomllib.load(f).get("api_key")
+            return str(key) if key else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def resolve_url(explicit: str | None = None) -> str:
     return (
         explicit
@@ -27,7 +43,7 @@ def resolve_url(explicit: str | None = None) -> str:
 class ApiClient:
     def __init__(self, url: str | None = None, api_key: str | None = None):
         self.base = resolve_url(url)
-        key = api_key or os.environ.get("HF_CONSOLE_API_KEY")
+        key = api_key or os.environ.get("HF_CONSOLE_API_KEY") or _config_api_key()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         self._http = httpx.Client(base_url=self.base, headers=headers, timeout=60.0)
 

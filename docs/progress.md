@@ -170,4 +170,19 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   visual pass deferred (noted in Next up).
 - Added `config.example.toml`.
 - **Next step**: optional M5 polish (see Next up); tag v0.1.0 when satisfied.
+
+### 2026-12-01 · Session 1e (remote hosting via Tailscale)
+
+- Deployed as systemd **user** service (`scripts/hf-console.service`, enabled with
+  linger already set → survives reboot/logout): `systemctl --user status hf-console`.
+- Config persisted in gitignored `config.toml`: `host=0.0.0.0`, `port=8790`,
+  `api_key=<generated>` — tailnet access at `http://100.72.1.84:8790` (host: pensive).
+- Auth scope fixed: bearer requirement applies to `/api/*` only (routers +
+  health), NOT the static shell — app-wide dependency had 401'd the UI shell so
+  the in-UI key prompt could never load. UI now prompts once for the key and
+  stores it in localStorage; CLI falls back to `config.toml api_key` when the env
+  var is unset (local CLI keeps working with zero setup).
+- Verified: shell/assets 200 without key, `/api/*` 401 without / 200 with key via
+  tailscale IP, local CLI green, 2 GPUs visible via remote /api/system.
+- **Next step**: unchanged (M5 polish list); service is the deployment of record.
 - **Next step**: M1 server core in worktree `core-server` (see Next up).

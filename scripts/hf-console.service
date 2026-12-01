@@ -1,0 +1,14 @@
+[Unit]
+Description=hf-console — model library management API + web UI
+After=network-online.target tailscaled.service
+
+[Service]
+WorkingDirectory=/trunk/ai/hf-console
+ExecStart=/home/praneet/.local/bin/uv run uvicorn server.main:app --host 0.0.0.0 --port 8790
+Restart=on-failure
+RestartSec=3
+# keep the HF token resolution happy if it ever relies on env
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

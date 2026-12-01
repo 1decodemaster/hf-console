@@ -38,7 +38,6 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         title="hf-console",
         description="Management console for the local Hugging Face model library.",
         version=__version__,
-        dependencies=[Depends(verify)],
     )
     app.state.cfg = cfg
     app.state.db = db
@@ -58,7 +57,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def _shutdown():
         manager.stop()
 
-    @app.get("/api/health", tags=["meta"])
+    @app.get("/api/health", tags=["meta"], dependencies=[Depends(verify)])
     def health():
         return {
             "ok": True,
@@ -68,7 +67,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         }
 
     for router in all_routers:
-        app.include_router(router)
+        app.include_router(router, dependencies=[Depends(verify)])
 
     _mount_web(app, cfg, theme)
     return app
