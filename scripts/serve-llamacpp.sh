@@ -22,7 +22,9 @@ MMPROJ="${MMPROJ:-$MODEL_ROOT/mmproj-Inkling-2-Mini-BF16.gguf}"
 CONTAINER="${CONTAINER:-inkling-llamacpp}"
 PORT="${PORT:-8001}"                  # host port (LAN-accessible)
 GPU="${GPU:-1}"                       # vLLM owns GPU 0
-CTX="${CTX:-65536}"
+CTX="${CTX:-1048576}"                # model max (1M) — hybrid attention keeps KV
+                                      # ~32KB/token, fits GPU 1 (~62-64GB total).
+                                      # If startup OOMs, drop to 786432/524288.
 ALIAS="${ALIAS:-ccore/Inkling-2-Mini-3D-Coder}"
 IMAGE="${IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}"
 
@@ -43,6 +45,8 @@ ARGS=(-m /models/gguf/Inkling-2-Mini-3D-Coder-Q8_0.gguf
       -ngl 99
       -c "$CTX"
       -np 1
+      --jinja
+      -n "$((CTX / 2))"                 # default output cap = half of max context
       --host 0.0.0.0 --port 8080
       --alias "$ALIAS"
       --metrics)

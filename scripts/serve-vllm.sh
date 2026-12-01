@@ -25,7 +25,10 @@ PORT="${PORT:-8000}"
 GPU="${GPU:-0}"                       # TP=1 per recipe -> single GPU (72GB)
 TP="${TP:-1}"
 SERVED_NAME="${SERVED_NAME:-thinkingmachines/Inkling-2-Mini}"
-MAX_LEN="${MAX_LEN:-65536}"           # README-tested context; raise if KV allows
+MAX_LEN="${MAX_LEN:-120000}"          # largest single-sequence len that fits GPU 0's
+                                      # KV pool (measured 126,026 tokens); model max
+                                      # is 1M but the pool can't hold it. Output cap:
+                                      # send max_tokens = 60000 per request.
 IMAGE="${IMAGE:-vllm/vllm-openai:nightly}"
 
 case "${1:-start}" in
