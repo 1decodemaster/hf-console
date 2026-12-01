@@ -1,0 +1,1 @@
+"""hf-console CLI package."""

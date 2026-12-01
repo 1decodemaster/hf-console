@@ -13,7 +13,7 @@
 |---|---|---|
 | M0 · scaffold + docs | ✅ done | repo, uv project, docs, AGENTS.md; `uv sync` verified on py3.14 |
 | M1 · server core | ✅ done | smoke 8/8 + live E2E: download→layout→usage→delete; see Session 1b notes |
-| M2 · CLI client | ⬜ | typer app → API; `--json` on everything |
+| M2 · CLI client | ✅ done | 16 commands, `--json` everywhere (global + per-command); safety paths verified |
 | M3 · web UI | ⬜ | dashboard, library nav, model page, discover, jobs, system |
 | M4 · E2E verification | ✅ done (early) | tiny-model download → verify → usage → delete performed live during M1 |
 | M5 · merge + docs sweep | ⬜ | final merge, docs sweep, tag v0.1.0 |
@@ -22,15 +22,13 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
 
 ## Next up (exact, for the resuming session)
 
-1. **M2 — CLI client** (`cli/` package): `client.py` (httpx against API base URL,
-   `HF_CONSOLE_URL`/`--url`, optional bearer from `HF_CONSOLE_API_KEY`), `theme.py`
-   (rich styles from theme.json), `main.py` (typer app) with commands:
-   `status`, `account`, `list`, `tree`, `show`, `readme`, `search`, `trending`,
-   `download` (with quant picker + disk pre-check surfaced), `jobs`, `cancel`,
-   `retry`, `delete` (interactive confirm), `use`, `metrics`, `system`.
-   **Every command needs `--json`** (agent contract).
-2. **M3 — web UI** (`web/`): zero-build SPA; server injects CSS vars at `/`.
-3. Update `docs/progress.md` at session end; merge to main when M2/M3 verified.
+1. **M3 — web UI** (`web/`): zero-build SPA (index.html + app.css + app.js), server
+   already injects theme CSS vars into index.html at `/`. Pages: dashboard
+   (library totals, disk posture, GPU cards, recent activity), library browser
+   (provider sidebar + model cards + quant badges), model detail (quants table +
+   actions, files, rendered README), discover (search + trending + download
+   buttons), jobs (progress bars + cancel), system. Fetches `/api/*` JSON only.
+2. Update `docs/progress.md` at session end; merge to main when verified.
 
 ## Decisions
 
@@ -135,4 +133,22 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   1 TB RAM, /trunk/ai at 98.3% (306 GB free; models' logical size 17.96 TB >
   physical 17.5 TB → ZFS compression, worth showing in UI).
 - **Next step**: M2 CLI (`cli/` package) per "Next up" above, then M3 web UI.
+
+### 2026-12-01 · Session 1c (M2 CLI client)
+
+- Built `cli/` package: `client.py` (httpx wrapper; URL from `--url`/`HF_CONSOLE_URL`,
+  bearer from `HF_CONSOLE_API_KEY`), `theme.py` (rich styles from theme.json),
+  `main.py` (typer app, 16 commands: status, account, list, tree, show, readme,
+  search, trending, download [--wait], jobs [--watch], cancel, retry, delete, use,
+  metrics, system).
+- `--json` works as a global option AND after the command (per-command JsonFlag
+  ORs into STATE) — agent contract honored in both positions.
+- Verified live: status/tree/list/show/readme/search/trending/jobs/metrics/system,
+  `--json` parseability, download refusal surfaced cleanly (disk), delete aborts on
+  wrong confirm, usage recorded via `use`.
+- Lessons: typer callback options must precede the command → per-command flag added;
+  rich's `print_json` needs `import json` (rewriting a file dropped it — caught by
+  runtime test); wrapper-dict shape mismatches between emit() and renderers were the
+  recurring CLI bug class — final file written in one clean pass.
+- **Next step**: M3 web UI per "Next up" above.
 - **Next step**: M1 server core in worktree `core-server` (see Next up).
