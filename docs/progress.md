@@ -12,29 +12,25 @@
 | Milestone | State | Notes |
 |---|---|---|
 | M0 · scaffold + docs | ✅ done | repo, uv project, docs, AGENTS.md; `uv sync` verified on py3.14 |
-| M1 · server core | 🚧 in progress | modules: config, db, library, hub, jobs, metrics, system, readme, routes, main |
+| M1 · server core | ✅ done | smoke 8/8 + live E2E: download→layout→usage→delete; see Session 1b notes |
 | M2 · CLI client | ⬜ | typer app → API; `--json` on everything |
 | M3 · web UI | ⬜ | dashboard, library nav, model page, discover, jobs, system |
-| M4 · E2E verification | ⬜ | tiny-model download → layout check → delete via API (cleanup included) |
-| M5 · merge + docs sweep | ⬜ | merge worktree, finalize docs, tag v0.1.0 |
+| M4 · E2E verification | ✅ done (early) | tiny-model download → verify → usage → delete performed live during M1 |
+| M5 · merge + docs sweep | ⬜ | final merge, docs sweep, tag v0.1.0 |
 
 Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §4).
 
 ## Next up (exact, for the resuming session)
 
-1. **M1** in worktree `core-server` (create if absent: `git worktree add
-   ../hf-console-wt-core-server -b feat/core-server`).
-2. Write `server/` modules in this order (each is independent enough to verify):
-   `config.py` → `db.py` → `library.py` (verify with `uv run python -c` scanner smoke
-   against the real 16 TB root — it's fast, ~0.03s) → `system.py` (nvidia-smi/df
-   parsing) → `metrics.py` → `jobs.py` (tqdm_class progress hook; disk pre-check) →
-   `hub.py` (whoami/search/info; token resolution incl. legacy CSV) → `readme.py` →
-   `routes/*` → `main.py`.
-3. Verify: `uv run python -m server.smoke` (offline: scanner on real root, theme
-   load, db init, config resolution) and `uv run uvicorn server.main:app` + hit
-   `/api/health`, `/api/library`, `/api/system`.
-4. Then M2 (CLI), M3 (web), M4 (E2E incl. a real tiny-model download into the
-   library **and its deletion** to restore state), M5.
+1. **M2 — CLI client** (`cli/` package): `client.py` (httpx against API base URL,
+   `HF_CONSOLE_URL`/`--url`, optional bearer from `HF_CONSOLE_API_KEY`), `theme.py`
+   (rich styles from theme.json), `main.py` (typer app) with commands:
+   `status`, `account`, `list`, `tree`, `show`, `readme`, `search`, `trending`,
+   `download` (with quant picker + disk pre-check surfaced), `jobs`, `cancel`,
+   `retry`, `delete` (interactive confirm), `use`, `metrics`, `system`.
+   **Every command needs `--json`** (agent contract).
+2. **M3 — web UI** (`web/`): zero-build SPA; server injects CSS vars at `/`.
+3. Update `docs/progress.md` at session end; merge to main when M2/M3 verified.
 
 ## Decisions
 
@@ -68,6 +64,31 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   user request; CPU/RAM kept cheap (`/proc`) since Grafana already covers host
   metrics deeply.
 
+- **2026-12-01 · Transfer acceleration uses Xet** (`HF_XET_HIGH_PERFORMANCE=1`), not
+  hf_transfer — hf_hub 2.5 deprecates hf_transfer (verified: FutureWarning at
+  runtime; `hf_xet` ships with huggingface_hub). Dep removed from pyproject.
+- **2026-12-01 · huggingface_hub 2.5 API notes** (for future sessions):
+  `list_models()` has NO `direction` kwarg (sort is descending) and prefers
+  `expand=[...]` for gated/lastModified/tags; `whoami`/`model_info(files_metadata=)`
+  unchanged. Search/trending validated live.
+- **2026-12-01 · Quant requests must match a weight file** — the legacy
+  `allow_patterns` plus `*.json|md|txt` companion patterns would otherwise "match"
+  metadata-only repos (live-tested: bogus quant Q3_ZZZ queued 13 KB of json/md).
+  Rejected server-side now with the repo's known quants in the error.
+- **2026-12-01 · Download progress reconciled from disk** every ≥2 s: Xet downloads
+  don't emit per-file tqdm closes, so tqdm hooks alone under-report
+  (`files_done 1/10` observed). `dir_stats()` is the source of truth while
+  `downloading`; final job record also uses it.
+- **2026-12-01 · Re-download over an existing complete dir** verifies + reuses
+  files (live-tested on an existing 9 GB Q8_0 — completed in seconds, no
+  re-download) but records the dir size as a download event. Accepted; documented
+  in architecture.md.
+- **2026-12-01 · `shutil.disk_usage()` fails on nonexistent paths** — pre-check walks
+  up to the nearest existing ancestor (download targets don't exist yet).
+- **2026-12-01 · markdown rendering mutates parsed tokens then renders them**
+  (`md.parse` → mutate → `md.renderer.render`) — `md.render()` re-parses and would
+  silently drop the URL rewrites (caught by smoke test).
+
 ## Session log
 
 ### 2026-12-01 · Session 1 (setup + requirements)
@@ -88,4 +109,30 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   integration; extension points documented in `docs/architecture.md`.
 - Created repo: pyproject (uv, deps incl. hf-transfer), .gitignore (lock committed),
   README, AGENTS.md, docs/{architecture,progress}.md. `uv sync` verified.
+
+### 2026-12-01 · Session 1b (M1 server core, live-verified)
+
+- Built all server modules in worktree `core-server`:
+  `config.py` (env > config.toml > defaults; legacy CSV token fallback),
+  `db.py` (SQLite WAL: jobs, usage/download/delete events, kv),
+  `library.py` (read-only scanner, relpath walk, quant detection = subdir holding
+  weight files, "root" pseudo-variant, config/index/README-frontmatter meta,
+  `resolve_within` containment guard),
+  `hub.py` (whoami/search/trending/model_info/raw README via hf_hub 2.5),
+  `jobs.py` (2 worker threads, tqdm byte hooks + disk reconciliation, cooperative
+  cancel, mandatory disk pre-check, legacy layout + allow_patterns),
+  `system.py` (nvidia-smi GPU+procs, df/lsblk, /proc cpu+ram),
+  `readme.py` (frontmatter split, gfm-like render, URL absolutize, scheme allowlist),
+  `metrics.py` (summary merge), `routes/*`, `main.py` (SPA mount + theme injection
+  + optional bearer auth), `smoke.py`, `scripts/run.sh`.
+- `uv run python -m server.smoke` → 8/8 PASS (scanner on the real 17.96 TB root:
+  43 providers / 92 models).
+- Live E2E against running server: tiny model download (job lifecycle done, files
+  in legacy layout), insufficient-space refusal (DeepSeek-V3 723 GB vs 306 GB free),
+  usage event → metrics, README render (77 KB HTML from local README), quant delete
+  + confirm/traversal guards, library state restored (test artifacts removed).
+- Host facts surfaced via /api/system: 2× RTX PRO 5000 72GB idle, EPYC 7663 112c,
+  1 TB RAM, /trunk/ai at 98.3% (306 GB free; models' logical size 17.96 TB >
+  physical 17.5 TB → ZFS compression, worth showing in UI).
+- **Next step**: M2 CLI (`cli/` package) per "Next up" above, then M3 web UI.
 - **Next step**: M1 server core in worktree `core-server` (see Next up).

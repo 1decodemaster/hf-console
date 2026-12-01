@@ -1,0 +1,25 @@
+{
+  "name": "hf-console",
+  "scheme": "dark",
+  "colors": {
+    "bg": "#0b0e14",
+    "bg_elevated": "#11151f",
+    "bg_hover": "#181e2c",
+    "border": "#232a3b",
+    "text": "#e6e9f0",
+    "text_muted": "#8b93a7",
+    "accent": "#6c8cff",
+    "accent_strong": "#4c6ef5",
+    "success": "#3ddc84",
+    "warning": "#ffb84d",
+    "danger": "#ff6b6b",
+    "info": "#4dd0e1",
+    "chart": ["#6c8cff", "#3ddc84", "#ffb84d", "#ff6b6b", "#4dd0e1", "#b388ff", "#f78fb3", "#7fdbca"]
+  },
+  "typography": {
+    "font": "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif",
+    "mono": "'JetBrains Mono', 'SFMono-Regular', Consolas, monospace"
+  },
+  "radius": { "sm": "6px", "md": "10px", "lg": "16px" },
+  "spacing": { "unit": "4px", "gutter": "16px", "section": "24px" }
+}
