@@ -220,4 +220,28 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   `failed` (ENOENT on .cache incomplete file) instead of `cancelled` — harmless,
   the dir is gone either way; noted so nobody chases it.
 - **Next step**: unchanged (M5 polish list).
-- **Next step**: M1 server core in worktree `core-server` (see Next up).
+
+### 2026-12-01 · Session 1h (inference prep + sqlite race root cause)
+
+- Task: run vLLM (docker) for `ccore/Inkling-2-Mini-3D-Coder` with the base recipe
+  (TP=1, `--reasoning-parser inkling`, dspark speculative config).
+- Discovered the downloaded `Q8_0` view only matched the GGUF (27.8 GB, complete,
+  byte-exact) + json/md/txt — the 25 merged safetensors shards (52.8 GB) never
+  matched `*Q8_0*`. vLLM needs the shards → full-repo download to model ROOT
+  (151.7 GB; fits in free space; xet chunk cache makes previously-seen content
+  ~local-copy speed).
+- **ROOT-CAUSED the "queued forever" ghost job**: `sqlite3.InterfaceError` from
+  unsynchronized shared-connection use — API reads (user's browser polling
+  /api/jobs every 3s) raced worker writes mid-enqueue; exception hit AFTER
+  `create_job` but BEFORE `queue.put` → DB row existed, never queued, broken-pipe
+  500. Fixed by locking ALL db access (reads included); also fixed:
+  cancel-of-queued jobs (was a silent no-op), `_run_job` now skips stale queue
+  entries, `GET /api/jobs` returns `queue: {queue_depth, workers_alive}` for
+  diagnosability. Verified: 12 concurrent polls all 200 while downloading.
+- Added `scripts/serve-vllm.sh` (start/stop/logs/status; defaults = this model +
+  base recipe; mounts model dir ro, HF_HUB_OFFLINE=1, `--max-model-len 65536`
+  pending KV-cache validation, `--served-model-name` = repo id).
+- Download job `3e24f70ceb66` in flight (~113 GB left at ~50 MB/s ≈ 40 min).
+- **Next step**: when download done → verify 25/25 shards at ROOT →
+  `scripts/serve-vllm.sh` → `curl :8000/v1/models` → usage event → docs. Full
+  checklist persisted at /tmp/opencode/vllm-task-state.md.
