@@ -313,3 +313,20 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   with `-np 1` (full context, one generation at a time); `generate-samples.py`
   now accepts slug args for single reruns. Retry in flight.
 - **Next step**: report sample-02 result; M5 polish list unchanged.
+
+### 2026-12-01 · Session 1l (README demo reproduction — complete)
+
+- All 5 demos generated under card conditions (temp 0.9, card seeds, 45K budget),
+  llama.cpp `-np 1` fix verified in the retry: all finish=stop, html_valid,
+  72–91 tok/s on GPU 1. Results (completion tokens, ours vs card's fine-tune
+  numbers): panda 11,486 (card 37,898) · home 21,711 (~24K) · manhattan 24,114
+  (29,427) · mars 20,380 (34,264) · ganges-temple 15,330 (no card benchmark).
+  Our counts run lower than the card's — plausibly Q8_0-GGUF sampling vs the
+  card's BF16/vLLM runs + counting differences; all outputs are complete,
+  browser-valid scenes either way.
+- Samples served by the console at `/samples/<slug>.html` (static mount, LAN +
+  tailscale verified) — also on disk at `hf-console/data/samples/`.
+- User guidance locked in: the card's outputs need `max_tokens` 20–45K (defaults
+  truncate mid-reasoning — the main reason reproduction failed), pinned seeds
+  64–67 at temp 0.9, and the fine-tune endpoint (:8001) not the base (:8000).
+- **Next step**: unchanged (M5 polish list).
