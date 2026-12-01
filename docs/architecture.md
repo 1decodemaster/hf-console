@@ -64,20 +64,29 @@ theme.json ── single source of design tokens → injected as CSS vars into w
 
 1. `POST /api/hub/download {repo_id, quant?}` → resolve HF model info incl. per-file
    sizes (`files_metadata=True`).
-2. **Disk pre-check**: `expected = Σ file sizes (+5%)`; compare against free space of
-   the target filesystem; refuse with a clear error when insufficient. Non-negotiable
-   (dataset is 99% full).
+2. **Disk pre-check**: `expected = Σ file sizes (+5%)`; compared against free space of
+   the target filesystem (walks up to the nearest existing ancestor for statvfs);
+   refuse with a clear error when insufficient. Non-negotiable (dataset is ~98–99%
+   full). Additionally, a requested quant must match at least one *weight* file
+   (`*.gguf|safetensors|bin|pt|pth|onnx`) — metadata-only matches are rejected.
 3. Target dir: `library_root/provider/model[/quant]`; org-less repos → `misc/`.
 4. `snapshot_download(..., local_dir=target, max_workers=8, token=…)`:
    - quant given → `allow_patterns = [f"*{quant}*"] + ["*.json", "*.md", "*.txt"]`
      (same convention as `/trunk/ai/scripts/hf_bulk_download_v2.py`);
    - no quant → full snapshot;
-   - `HF_HUB_ENABLE_HF_TRANSFER=1` when `hf_transfer` is importable (it is, on this
-     box); `tqdm_class` hook reports byte progress into the job record.
+   - transfer acceleration: `HF_XET_HIGH_PERFORMANCE=1` (huggingface_hub 2.x
+     deprecated `hf_transfer`; Xet is built in — verified against hf_hub 2.5.0);
+   - `tqdm_class` hook reports byte progress into the job record.
 5. Job record in SQLite: queued → downloading → done/failed/cancelled, with
-   `done_bytes/total_bytes`, current file, speed. Cancel is cooperative (job flag +
-   thread check). Startup reconciles jobs stuck in `downloading` → `failed`.
-6. On completion: download event recorded (bytes, duration, speed) for metrics.
+   `done_bytes/total_bytes`, current file, speed. Progress is **reconciled against
+   the target dir every ≥2 s** (`dir_stats`) because Xet downloads don't emit
+   reliable per-file tqdm closes (`files_done` is reconciled the same way). Cancel
+   is cooperative (flag checked in the tqdm update hook). Startup reconciles jobs
+   stuck in `queued|downloading` → `failed`.
+6. On completion: download event recorded (bytes = final dir size, duration, speed).
+   Known nuance: re-running a download over an already-complete dir records the
+   dir size as "downloaded" even though files were only verified — accepted for
+   now; documented here so nobody is surprised by the 30-day series.
 
 ## Metrics model
 
