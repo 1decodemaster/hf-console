@@ -62,8 +62,11 @@ theme.json ── single source of design tokens → injected as CSS vars into w
 
 ## Download pipeline (mirrors legacy scripts exactly)
 
-1. `POST /api/hub/download {repo_id, quant?}` → resolve HF model info incl. per-file
-   sizes (`files_metadata=True`).
+1. `POST /api/hub/download {repo_id, quant?}` → **idempotent per (repo_id, quant)**:
+   if a queued/downloading job already exists for the pair, that job is returned
+   with `deduplicated: true` instead of spawning a duplicate (double-click, second
+   tab, CLI re-run). Only then is HF model info resolved incl. per-file sizes
+   (`files_metadata=True`).
 2. **Disk pre-check**: `expected = Σ file sizes (+5%)`; compared against free space of
    the target filesystem (walks up to the nearest existing ancestor for statvfs);
    refuse with a clear error when insufficient. Non-negotiable (dataset is ~98–99%

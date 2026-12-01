@@ -455,6 +455,18 @@ async function downloadModal(repoId, knownQuants) {
       <div class="actions"><button class="btn" onclick="closeModal()">Close</button></div>`);
     return;
   }
+  // surface an already-running download for this repo (any quant)
+  let activeNote = "";
+  try {
+    const jobs = (await api("/api/jobs", { silent: true })).jobs || [];
+    const active = jobs.filter((j) =>
+      j.repo_id === repoId && (j.status === "queued" || j.status === "downloading"));
+    if (active.length) {
+      activeNote = `<div class="row" style="font-size:12.5px;color:var(--c-warning)">
+        ⏳ already downloading: ${active.map((j) => `${h(j.id)}${j.quant ? " (" + h(j.quant) + ")" : ""}`).join(", ")}
+        — <a href="#/jobs">view jobs</a></div>`;
+    }
+  } catch { /* jobs list unavailable — proceed */ }
   const quants = [...new Set(info.files.map((f) => f.quant).filter(Boolean))].sort();
   const filesByQuant = (q) => info.files.filter((f) => !q || (f.quant === q) || f.name.toLowerCase().includes(q.toLowerCase()));
   let current = null;
@@ -472,19 +484,31 @@ async function downloadModal(repoId, knownQuants) {
       <div class="row muted" style="font-size:12.5px">
         ${files.length} files · ${fmtBytes(total)} · target <code>/trunk/ai/huggingface/models/${h(repoId)}${current ? "/" + h(current) : ""}</code>
       </div>
+      ${activeNote}
       <div class="warn-line">Disk is pre-checked server-side. Free space is limited — pick a quant when possible.</div>
       <div class="actions">
         <button class="btn" onclick="closeModal()">Cancel</button>
         <button class="btn primary" id="d-go">Download</button>
       </div>`);
     $("#d-quant").addEventListener("change", (e) => { current = e.target.value || null; render(); });
-    $("#d-go").addEventListener("click", async () => {
+    $("#d-go").addEventListener("click", async (e) => {
+      const go = e.target;
+      go.disabled = true;
+      go.textContent = "queueing…";
       try {
-        await api("/api/hub/download", { method: "POST", body: { repo_id: repoId, quant: current } });
+        const job = await api("/api/hub/download", { method: "POST", body: { repo_id: repoId, quant: current } });
         closeModal();
-        toast(`✓ download queued: ${repoId}${current ? " (" + current + ")" : ""}`, "success");
+        toast(
+          job.deduplicated
+            ? `already in progress: job ${job.id} (${job.status})`
+            : `✓ download queued: ${repoId}${current ? " (" + current + ")" : ""}`,
+          job.deduplicated ? "" : "success",
+        );
         location.hash = "#/jobs";
-      } catch { /* toast already shown */ }
+      } catch {
+        go.disabled = false;
+        go.textContent = "Download";
+      }
     });
   };
   render();

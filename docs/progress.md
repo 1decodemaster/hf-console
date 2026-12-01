@@ -200,4 +200,24 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   only statically id-checked, not behaviorally — if a browser is ever available,
   add a click-through pass to the M5 list.
 - **Next step**: unchanged (M5 polish list).
+
+### 2026-12-01 · Session 1g (fix: duplicate downloads on double-click)
+
+- User-reported: double-clicking download spawned two active jobs (their
+  `ccore/Inkling-2-Mini-3D-Coder` attempts, later killed by service restarts —
+  still retryable from the Jobs page).
+- Fix at the correct layer — server-side idempotency: `enqueue()` returns the
+  existing queued/downloading job for the same (repo_id, quant) with
+  `deduplicated: true` (`db.find_active_job`, `quant IS ?` for NULL matching).
+  UI disable alone would miss tabs/CLI.
+- UI: Download button disables + shows "queueing…" on click, re-enables on error;
+  modal shows an "already downloading" notice listing active jobs for the repo;
+  toast says "already in progress" on dedupe. CLI prints the same note.
+- Live-verified: two rapid enqueues of Qwen/Qwen3-0.6B → same job id, second
+  `deduplicated: true`; cancel + delete restored library (94 = 92 baseline + the
+  user's own Inkling-2-Mini + OpenJev-GGUF downloads — console in real use).
+- Known minor: deleting a model dir while the worker is mid-cancel can surface as
+  `failed` (ENOENT on .cache incomplete file) instead of `cancelled` — harmless,
+  the dir is gone either way; noted so nobody chases it.
+- **Next step**: unchanged (M5 polish list).
 - **Next step**: M1 server core in worktree `core-server` (see Next up).

@@ -370,11 +370,16 @@ def download(
         fail(e)
 
     def render(j):
+        dedupe = (
+            "\n[warning]already in progress — returned existing job[/warning]"
+            if j.get("deduplicated")
+            else ""
+        )
         console.print(
             Panel(
                 f"job:     [accent]{j['id']}[/accent]\n"
                 f"target:  {j['target_dir']}\n"
-                f"status:  {j['status']}",
+                f"status:  {j['status']}{dedupe}",
                 title=f"download {j['repo_id']}"
                 + (f" ({j['quant']})" if j["quant"] else ""),
                 border_style="success",

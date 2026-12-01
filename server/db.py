@@ -113,6 +113,16 @@ class Database:
             )
             self._conn.commit()
 
+    def find_active_job(self, repo_id: str, quant: str | None) -> dict | None:
+        """An existing queued/downloading job for the same repo+quant (dedupe)."""
+        row = self._conn.execute(
+            "SELECT * FROM jobs WHERE repo_id = ? AND quant IS ?"
+            " AND status IN ('queued','downloading')"
+            " ORDER BY created_at DESC LIMIT 1",
+            (repo_id, quant),
+        ).fetchone()
+        return dict(row) if row else None
+
     def get_job(self, job_id: str) -> dict | None:
         row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return dict(row) if row else None

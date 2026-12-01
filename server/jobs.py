@@ -75,10 +75,22 @@ class DownloadManager:
     # -- public API ------------------------------------------------------------
 
     def enqueue(self, repo_id: str, quant: str | None = None) -> dict:
-        """Pre-check hub info + disk space, then queue. Returns the job record."""
+        """Pre-check hub info + disk space, then queue. Returns the job record.
+
+        Idempotent per (repo_id, quant): if an active job already exists for the
+        same pair, it is returned instead of spawning a duplicate (double-click,
+        second tab, CLI retry).
+        """
         repo_id = repo_id.strip()
         if not repo_id:
             raise ValueError("repo_id is required")
+
+        existing = self.db.find_active_job(repo_id, quant)
+        if existing:
+            view = self.job_view(existing) or {}
+            view["deduplicated"] = True
+            return view
+
         info = self.hub.model_info(repo_id, with_files=True)
 
         # files that would actually be downloaded, given the quant filter
