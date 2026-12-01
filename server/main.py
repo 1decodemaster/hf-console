@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import Config, load_config
+from .config import Config, REPO_ROOT, load_config
 from .db import Database
 from .hub import Hub
 from .jobs import DownloadManager
@@ -92,6 +92,11 @@ def _mount_web(app: FastAPI, cfg: Config, theme: dict) -> None:
 
     if (web_dir / "app.css").is_file():
         app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
+
+    # generated scene samples (scripts/generate-samples.py) — direct file access
+    samples_dir = REPO_ROOT / "data" / "samples"
+    if samples_dir.is_dir():
+        app.mount("/samples", StaticFiles(directory=str(samples_dir)), name="samples")
 
     @app.get("/", include_in_schema=False)
     def index() -> HTMLResponse:
