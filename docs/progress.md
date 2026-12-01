@@ -273,3 +273,24 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
 - **Next step**: optional — serve the fine-tune behavior via llama.cpp with the
   local Q8_0 GGUF (recipe differs from user's vllm ask; offer, don't build
   unprompted). M5 polish list unchanged.
+
+### 2026-12-01 · Session 1j (llama.cpp fine-tune server + LAN access)
+
+- Added `scripts/serve-llamacpp.sh` (start/stop/logs/status): dockerized
+  `ghcr.io/ggml-org/llama.cpp:server-cuda`, GPU 1, ctx 65536, `-ngl 99`,
+  `--mmproj` (vision) from the model root, `--alias ccore/Inkling-2-Mini-3D-Coder`,
+  `--metrics` exposed. Port **8001** published on 0.0.0.0 (LAN + tailscale) so
+  both inference servers run side by side: vLLM base on GPU 0/:8000, llama.cpp
+  fine-tune on GPU 1/:8001.
+- **E2E verified**: `/v1/models` up in ~40s; same Three.js prompt as the vLLM
+  base test → natural stop, complete HTML scene, **1809 completion tokens vs the
+  base's 4898 (~63% fewer — within the README's claimed 34–86% band)**. The
+  fine-tune does what its card promises.
+- **LAN accessibility verified**: LAN IP is 192.168.1.234 (enp66s0f0np0);
+  both :8000 and :8001 answer 200 via LAN IP AND tailscale IP (100.72.1.84).
+  No API keys on the inference endpoints (per user request: LAN-accessible) —
+  llama.cpp supports `--api-key` and vLLM `--api-key` if that ever changes.
+- Console integration: /api/system shows both consumers — VLLM::EngineCore 61.4 GB
+  on GPU 0, llama-server 29.6 GB on GPU 1. Usage events recorded for both models.
+- **Next step**: unchanged (M5 polish list); both servers auto-restart via
+  docker `--restart unless-stopped` + systemd console service.
