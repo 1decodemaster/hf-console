@@ -348,3 +348,17 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
 - Both verified generating post-change (smoke 120-token requests; reasoning
   parsers active on both). Both containers `--restart unless-stopped` (reserved).
 - **Next step**: unchanged (M5 polish list).
+
+### 2026-12-01 · Session 1n (tool calling for OpenWebUI)
+
+- User hit `"auto" tool choice requires --enable-auto-tool-choice and
+  --tool-call-parser` from OpenWebUI against the vLLM base endpoint.
+- vLLM nightly registers 61 tool parsers including a native **`inkling`** one
+  (matches the model's `<|message_model|>name<|content_invoke_tool_json|>{json}`
+  marker format from chat_template.jinja). Added `--enable-auto-tool-choice
+  --tool-call-parser inkling` to serve-vllm.sh; rehosted.
+- Verified: the exact failing request shape (tools + tool_choice=auto) now
+  returns `finish: tool_calls` with correct arguments on BOTH endpoints
+  (vLLM base + llama.cpp fine-tune — llama.cpp handles tools natively via
+  --jinja, no flag needed).
+- **Next step**: unchanged (M5 polish list).
