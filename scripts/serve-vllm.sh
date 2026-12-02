@@ -58,6 +58,8 @@ docker run -d --name "$CONTAINER" \
   --tensor-parallel-size "$TP" \
   --max-model-len "$MAX_LEN" \
   --reasoning-parser inkling \
+  --enable-auto-tool-choice \
+  --tool-call-parser inkling \
   --speculative-config '{"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic"}'
 
 echo
