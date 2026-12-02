@@ -14,6 +14,25 @@ function h(s) {
   }[c]));
 }
 
+/* cache mode: OFF (default) = server-cached pages, live sections async;
+   ON ("always live") = every navigation forces fresh data (previous behavior) */
+let LIVE = localStorage.getItem("hfc_live") === "1";
+let FORCE_ONCE = false; // set by the ↻ button: refetch everything in this tab once
+
+function setCacheChip(state, age) {
+  const chip = $("#cache-chip");
+  if (!chip) return;
+  if (!state) { chip.textContent = "—"; chip.className = "cache-chip"; return; }
+  const label = state === "HIT" ? `cached ${age}s`
+    : state === "STALE" ? `cached ${age}s ↻`
+    : state === "FORCE" ? "forced refresh"
+    : "live";
+  chip.textContent = label;
+  chip.className = `cache-chip ${state.toLowerCase()}`;
+}
+
+const CACHEABLE_RE = /^\/api\/(library|metrics)/;
+
 function fmtBytes(n) {
   if (n == null) return "—";
   n = Number(n);
@@ -35,11 +54,21 @@ async function api(path, opts = {}) {
   const headers = opts.body ? { "Content-Type": "application/json" } : {};
   const key = localStorage.getItem("hfc_api_key");
   if (key) headers["Authorization"] = `Bearer ${key}`;
-  const res = await fetch(path, {
+  let url = path;
+  if (!opts.method || opts.method === "GET") {
+    if (FORCE_ONCE && CACHEABLE_RE.test(path)) {
+      url += (url.includes("?") ? "&" : "?") + "refresh=1";
+    } else if (LIVE && CACHEABLE_RE.test(path)) {
+      url += (url.includes("?") ? "&" : "?") + "refresh=1";
+    }
+  }
+  const res = await fetch(url, {
     headers,
     method: opts.method || "GET",
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
+  const xc = res.headers.get("x-cache");
+  if (xc) setCacheChip(xc === "MISS" && FORCE_ONCE ? "FORCE" : xc, res.headers.get("x-cache-age"));
   let data = {};
   try { data = await res.json(); } catch { /* empty body */ }
   if (res.status === 401 && !opts.silent && !opts._retried) {
@@ -136,6 +165,7 @@ async function route() {
     if (m) {
       setActiveNav(hash);
       try { await r.fn(...m.slice(1)); } catch (e) { console.error(e); }
+      FORCE_ONCE = false; // the ↻ refresh applies to the render it triggered
       return;
     }
   }
@@ -178,7 +208,7 @@ async function dashboard() {
   const t = metrics.library.totals;
   const disk = metrics.disk;
 
-  const gpuCards = system.gpus.filter((g) => !g.error).map((g) => {
+  const gpuPanelInner = (gpus) => gpus.filter((g) => !g.error).map((g) => {
     const memPct = g.mem_total_mb ? (g.mem_used_mb / g.mem_total_mb) * 100 : 0;
     const procs = (g.procs || []).map((p) => `
       <div class="proc"><span>pid ${p.pid}</span>
@@ -196,7 +226,7 @@ async function dashboard() {
         </div>
         ${procs ? `<div class="gpu-procs">${procs}</div>` : `<div class="gpu-procs muted">no compute processes</div>`}
       </div>`;
-  }).join("");
+  }).join("") || '<div class="muted">no GPUs detected</div>';
 
   const provRows = metrics.library.providers_top.map((p) => `
     <tr>
@@ -234,7 +264,8 @@ async function dashboard() {
         <div class="hint">${system.gpus.filter((g) => !g.error).map((g) => `${g.mem_used_mb / 1024 | 0}GB used`).join(" · ") || "—"}</div></div>
     </div>
 
-    <div class="panel"><h2>GPUs & consumers</h2><div class="gpu-grid">${gpuCards || '<div class="muted">no GPUs detected</div>'}</div></div>
+    <div class="panel" id="gpu-panel"><h2>GPUs & consumers <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· live, auto-refreshing</span></h2>
+      <div class="gpu-grid">${gpuPanelInner(system.gpus)}</div></div>
 
     <div class="two-col">
       <div class="panel"><h2>Top providers by size</h2>
@@ -249,6 +280,15 @@ async function dashboard() {
           <tbody>${dlRows}</tbody></table></div>
       </div>
     </div>`;
+
+  // the GPU panel is a dynamic section — refresh it independently of the cache
+  setRefresh(async () => {
+    try {
+      const sys = await api("/api/system", { silent: true });
+      const el = $("#gpu-panel .gpu-grid");
+      if (el) el.innerHTML = gpuPanelInner(sys.gpus);
+    } catch { /* transient */ }
+  }, 5000);
 }
 
 /* ---------- library ---------- */
@@ -710,5 +750,21 @@ async function systemPage() {
 
 /* ---------- boot ---------- */
 
+function initControls() {
+  const toggle = $("#live-toggle");
+  toggle.checked = LIVE;
+  toggle.addEventListener("change", () => {
+    LIVE = toggle.checked;
+    localStorage.setItem("hfc_live", LIVE ? "1" : "0");
+    toast(LIVE ? "always live: every navigation refetches" : "cached mode: live sections only", "");
+    route();
+  });
+  $("#btn-refresh").addEventListener("click", () => {
+    FORCE_ONCE = true;
+    route();
+  });
+}
+
 initTopbar();
+initControls();
 route();

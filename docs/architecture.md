@@ -110,6 +110,30 @@ theme.json ── single source of design tokens → injected as CSS vars into w
 - All parsers are defensive: if `nvidia-smi` is absent/odd, return an empty GPU list
   with an error note — never fail the endpoint.
 
+## Response caching (server-side, stale-while-revalidate)
+
+`server/cache.py` (TTLCache singleton) caches the slowly-changing endpoints:
+`/api/library` (30 s), `/api/library/models/{p}/{m}` (20 s), rendered/raw README
+(300 s), `/api/metrics/summary` (10 s). Behavior:
+
+- Fresh request → served from cache (`X-Cache: HIT`, `X-Cache-Age: n`).
+- Expired → the stale value is served immediately and a background thread
+  recomputes (`X-Cache: STALE`) — pages never block on a rescan.
+- `?refresh=1` recomputes synchronously (`X-Cache: MISS`) — used by the web
+  refresh button and by the "always live" toggle.
+- **Invalidation is event-driven**: download jobs reaching a terminal state
+  (done/failed/cancelled — partial files count), deletes (incl. root-variant),
+  and usage events drop the affected `model:<repo>`/`readme:<repo>`/`summary`/
+  `library` keys. TTLs are backstops only.
+- NEVER cached: `/api/system` (GPU/process facts), `/api/jobs`, `/api/hub/*`.
+
+Web controls (top bar): **always live** toggle — OFF (default) = cached mode
+with dynamic sections (dashboard GPU panel, system page, jobs, discover) still
+auto-refreshing; ON = client sends `refresh=1` on every cacheable fetch (the
+old always-fresh behavior). The **↻** button beside it refetches everything in
+the current tab with a forced recompute. A cache chip shows the current view's
+cache state. The CLI is unaffected (same data, headers available).
+
 ## Security model
 
 - Listens on `0.0.0.0:8790` when deployed as the systemd user unit

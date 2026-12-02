@@ -8,13 +8,27 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from .. import cache
 from .. import library as lib
 from .. import readme as rd
 from ..library import model_dir, quant_dir, resolve_within
 
 router = APIRouter(prefix="/api/library", tags=["library"])
+
+# TTLs (seconds) — event-driven invalidation makes these mere backstops
+TTL_LIBRARY = 30
+TTL_MODEL = 20
+TTL_README = 300
+
+
+def _cached(value, state: str, age: float) -> JSONResponse:
+    return JSONResponse(
+        content=value,
+        headers={"X-Cache": state, "X-Cache-Age": f"{age:.0f}"},
+    )
 
 
 class UsageIn(BaseModel):
@@ -25,19 +39,31 @@ class UsageIn(BaseModel):
 
 
 @router.get("")
-def get_library(request: Request):
-    return lib.scan_library(request.app.state.cfg.library_root)
+def get_library(request: Request, refresh: bool = False):
+    value, state, age = cache.CACHE.get_or_compute(
+        cache.KEY_LIBRARY,
+        TTL_LIBRARY,
+        lambda: lib.scan_library(request.app.state.cfg.library_root),
+        force=refresh,
+    )
+    return _cached(value, state, age)
 
 
 @router.get("/models/{provider}/{model}")
-def get_model(provider: str, model: str, request: Request):
+def get_model(provider: str, model: str, request: Request, refresh: bool = False):
     root = request.app.state.cfg.library_root
-    mdir = model_dir(root, provider, model)
-    if mdir is None:
+    if model_dir(root, provider, model) is None:
         raise HTTPException(404, f"model not found: {provider}/{model}")
-    m = lib.scan_model(mdir, provider)
-    m["usage"] = request.app.state.db.usage_for_model(provider, model)
-    return m
+
+    def compute():
+        m = lib.scan_model(model_dir(root, provider, model), provider)
+        m["usage"] = request.app.state.db.usage_for_model(provider, model)
+        return m
+
+    value, state, age = cache.CACHE.get_or_compute(
+        f"model:{provider}/{model}", TTL_MODEL, compute, force=refresh
+    )
+    return _cached(value, state, age)
 
 
 @router.post("/models/{provider}/{model}/usage")
@@ -50,6 +76,8 @@ def post_usage(provider: str, model: str, body: UsageIn, request: Request):
     request.app.state.db.record_usage(
         provider, model, body.quant, body.kind, body.engine, body.note
     )
+    cache.invalidate_repo(f"{provider}/{model}")
+    cache.CACHE.invalidate(cache.KEY_SUMMARY)
     return {"ok": True, "recorded": body.kind}
 
 
@@ -75,6 +103,7 @@ def _do_delete(request: Request, parts: list[str], confirm: str) -> dict:
     model = parts[1] if len(parts) > 1 else ""
     quant = parts[2] if len(parts) > 2 else None
     request.app.state.db.record_delete(provider, model, quant, freed, path.name)
+    cache.invalidate_repo(f"{provider}/{model}")
     return {
         "ok": True,
         "deleted": str(path),
@@ -145,20 +174,29 @@ def delete_quant(provider: str, model: str, quant: str, confirm: str, request: R
 
 
 @router.get("/models/{provider}/{model}/readme")
-def get_readme(provider: str, model: str, request: Request, raw: bool = False):
-    root = request.app.state.cfg.library_root
-    mdir = model_dir(root, provider, model)
+def get_readme(provider: str, model: str, request: Request, raw: bool = False, refresh: bool = False):
     repo_id = f"{provider}/{model}"
-    source = "local"
-    text = None
-    if mdir is not None and (mdir / "README.md").is_file():
-        text = (mdir / "README.md").read_text(encoding="utf-8", errors="replace")
-    else:
-        text = request.app.state.hub.fetch_readme(repo_id)
-        source = "hub"
-    if not text:
-        raise HTTPException(404, f"no README available for {repo_id}")
-    if raw:
-        return {"markdown": text, "source": source}
-    html, meta = rd.render(text, repo_id)
-    return {"html": html, "meta": meta, "source": source}
+
+    def compute():
+        root = request.app.state.cfg.library_root
+        mdir = model_dir(root, provider, model)
+        source = "local"
+        text = None
+        if mdir is not None and (mdir / "README.md").is_file():
+            text = (mdir / "README.md").read_text(encoding="utf-8", errors="replace")
+        else:
+            text = request.app.state.hub.fetch_readme(repo_id)
+            source = "hub"
+        if not text:
+            raise HTTPException(404, f"no README available for {repo_id}")
+        if raw:
+            return {"markdown": text, "source": source}
+        html, meta = rd.render(text, repo_id)
+        return {"html": html, "meta": meta, "source": source}
+
+    value, state, age = cache.CACHE.get_or_compute(
+        f"readme:{repo_id}", TTL_README, compute, force=refresh
+    )
+    resp = _cached(value, state, age)
+    resp.headers["X-Cache"] = state  # keep explicit for clients
+    return resp

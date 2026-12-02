@@ -23,6 +23,7 @@ from pathlib import Path
 from huggingface_hub import snapshot_download
 from tqdm import tqdm
 
+from . import cache
 from . import library as lib
 from .config import Config
 from .db import Database
@@ -292,11 +293,13 @@ class DownloadManager:
                 job_id, status="cancelled", error="cancelled", finished_at=time.time()
             )
             self.db.record_download(repo_id, quant, job["done_bytes"], time.time() - started, 0.0, "cancelled")
+            cache.invalidate_repo(repo_id)
             return
         except Exception as e:  # noqa: BLE001
             msg = str(e)[:500]
             self.db.update_job(job_id, status="failed", error=msg, finished_at=time.time())
             self.db.record_download(repo_id, quant, job["done_bytes"], time.time() - started, 0.0, "failed")
+            cache.invalidate_repo(repo_id)
             return
 
         duration = time.time() - started
@@ -317,3 +320,4 @@ class DownloadManager:
             final_bytes / duration if duration > 0 else 0.0,
             "done",
         )
+        cache.invalidate_repo(repo_id)

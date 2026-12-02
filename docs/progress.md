@@ -362,3 +362,21 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   (vLLM base + llama.cpp fine-tune — llama.cpp handles tools natively via
   --jinja, no flag needed).
 - **Next step**: unchanged (M5 polish list).
+
+### 2026-12-02 · Session 2a (server-side response caching + live toggle)
+
+- Implemented per user design: stale-while-revalidate cache for slowly-changing
+  endpoints (library 30s, model detail 20s, README 300s, metrics summary 10s);
+  `/api/system`, `/api/jobs`, `/api/hub/*` stay live-only.
+- Headers `X-Cache: HIT|MISS|STALE` + `X-Cache-Age` on cached endpoints;
+  `?refresh=1` forces synchronous recompute.
+- Event-driven invalidation: job terminal states (incl. partial files from
+  failed/cancelled), deletes (incl. root-variant), usage events.
+- Web: top-bar "always live" toggle (default OFF = cached; ON = old always-fresh
+  behavior via refresh=1 on cacheable fetches), ↻ button = refetch current tab
+  with force, cache chip showing state, dashboard GPU panel now an async
+  live section (5s) independent of cached page data.
+- Smoke: new `response-cache` check (10/10). Live-verified: MISS→HIT→forced
+  MISS; usage event → summary invalidated (MISS). CLI unchanged. One bug caught
+  live: missing JSONResponse import in routes/misc.py (500) — fixed.
+- **Next step**: unchanged (M5 polish list).

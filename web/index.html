@@ -20,6 +20,11 @@
       <a href="#/system" data-view="system">System</a>
     </nav>
     <div class="topbar-right">
+      <span class="cache-chip" id="cache-chip" title="server cache state for this view">—</span>
+      <button class="btn small" id="btn-refresh" title="refetch everything in this tab (forces server recompute)">↻</button>
+      <label class="live-toggle" title="ON: every navigation refetches live (slower, always current). OFF (default): pages served from server cache; live sections (GPUs, jobs, discover) still refresh.">
+        <input type="checkbox" id="live-toggle"> always live
+      </label>
       <span class="health" id="health-dot" title="server status"></span>
       <span class="account" id="account-chip">…</span>
     </div>

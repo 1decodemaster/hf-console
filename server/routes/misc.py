@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 router = APIRouter(prefix="/api", tags=["metrics", "system"])
 
 
 @router.get("/metrics/summary")
-def metrics_summary(request: Request):
+def metrics_summary(request: Request, refresh: bool = False):
+    from .. import cache
     from .. import metrics as metrics_mod
 
-    return metrics_mod.summary(request.app.state.db, request.app.state.cfg.library_root)
+    value, state, age = cache.CACHE.get_or_compute(
+        cache.KEY_SUMMARY,
+        10,
+        lambda: metrics_mod.summary(
+            request.app.state.db, request.app.state.cfg.library_root
+        ),
+        force=refresh,
+    )
+    return JSONResponse(
+        content=value, headers={"X-Cache": state, "X-Cache-Age": f"{age:.0f}"}
+    )
 
 
 @router.get("/system")

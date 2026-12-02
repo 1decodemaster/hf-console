@@ -176,6 +176,29 @@ def _delete_root_variant():
         sh.rmtree(tmp, ignore_errors=True)
 
 
+@check("response-cache")
+def _response_cache():
+    from . import cache as c
+
+    calls = {"n": 0}
+
+    def compute():
+        calls["n"] += 1
+        return {"v": calls["n"]}
+
+    v, s, _ = c.CACHE.get_or_compute("smoke-key", 60, compute)
+    assert s == "MISS" and v["v"] == 1, (s, v)
+    v, s, _ = c.CACHE.get_or_compute("smoke-key", 60, compute)
+    assert s == "HIT" and v["v"] == 1, (s, v)
+    v, s, _ = c.CACHE.get_or_compute("smoke-key", 60, compute, force=True)
+    assert s == "MISS" and v["v"] == 2, (s, v)
+    c.CACHE.invalidate("smoke-key")
+    v, s, _ = c.CACHE.get_or_compute("smoke-key", 60, compute)
+    assert s == "MISS" and v["v"] == 3, (s, v)
+    c.CACHE.invalidate()
+    return "miss/hit/force/invalidate ok"
+
+
 @check("hub-import")
 def _hub():
     from .hub import Hub  # noqa: F401
@@ -185,7 +208,7 @@ def _hub():
 
 def main() -> int:
     for fn in (_config, _theme, _db, _scan, _paths, _system, _readme,
-               _delete_root_variant, _hub):
+               _delete_root_variant, _response_cache, _hub):
         fn()
     width = max(len(n) for n, _, _ in CHECKS)
     failed = 0
