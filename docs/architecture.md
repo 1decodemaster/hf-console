@@ -146,6 +146,26 @@ launchers. `server/serve.py` turns these into a one-click Run:
 - The script remains the final authority (shard counts, its own exclusivity
   gates) — the console only refuses early with a human answer.
 
+### Running-serve discovery (docker, any launcher)
+
+`GET /api/serves/running` walks the library for `pensive.metadata` files (model
+root + first-level subdirs — a stat per dir, no full scan) and probes each one's
+declared `serve.container` via `docker inspect`. Anything `running` is listed —
+**whether the console launched it or not** (manual serves show as
+`managed: false`/`external`); GPU attribution is best-effort: container main
+pid + descendants intersected with nvidia-smi compute apps. A console-tracked
+serve row (state launching/up) links the entry to its `serve_id`.
+
+`POST /api/library/models/{p}/{m}/serve/stop` stops a discovered serve. The
+container name is **always resolved server-side from that model's own
+pensive.metadata** — never accepted from the client — so unrelated containers
+(system stacks, other users' docker work) are unreachable by construction. The
+launcher's `--stop` verb runs first (recipe bookkeeping), with
+`docker rm -f <that container only>` as fallback when the script is gone. A
+tracked serve row is updated to `stopped`. The same endpoint powers the
+run-modal's "stop the running serve" button (shown when preflight denies with
+"container already running"), closing the stop → relaunch loop.
+
 ## Metrics model
 
 - `usage` events: appended via `POST /api/library/models/{p}/{m}/usage`
@@ -221,7 +241,9 @@ cache state. The CLI is unaffected (same data, headers available).
 | `GET /api/library/models/{provider}/{model}/serve?quant=` | launcher info + live pre-flight (ready/confirm/deny + plan) |
 | `POST /api/library/models/{provider}/{model}/serve` | launch via run.sh (`{quant?, force?}`); 409 carries preflight |
 | `GET /api/serves` | serve handles + live docker/HTTP state |
+| `GET /api/serves/running` | docker-discovered running serves across the library (external ones included) |
 | `POST /api/serves/{id}/stop` | stop a serve (launcher `--stop`) |
+| `POST /api/library/models/{provider}/{model}/serve/stop` | stop a discovered serve by model (container resolved from its metadata) |
 | `GET /api/serves/{id}/logs?tail=` | docker logs tail (launcher output fallback) |
 | `GET /api/hub/whoami` | account linked via token |
 | `GET /api/hub/search?q=&author=&limit=` | hub discovery |

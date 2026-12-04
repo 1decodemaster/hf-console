@@ -18,6 +18,7 @@
 | M4 · E2E verification | ✅ done (early) | tiny-model download → verify → usage → delete performed live during M1 |
 | M5 · merge + docs sweep | ⬜ | final merge, docs sweep, tag v0.1.0 |
 | M6 · serve launchers | ✅ done | run.sh + pensive.metadata pre-flight/launch/stop + web Run control + CLI; live-verified (see Session 2c) |
+| M6b · running-serve discovery | ✅ done | docker-discovered running models (external included), stop by model, dashboard/library/run-modal surfaces (see Session 2d) |
 
 Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §4).
 
@@ -484,3 +485,29 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   first real one-click launch (e.g. sarvam after stopping the manual container)
   is the remaining behavioral check — the preflight/launch path itself is
   E2E-verified synthetically.
+
+### 2026-12-04 · Session 2d (M6b: running-serve discovery + stop by model)
+
+- User request confirmed via questions: (a) stop scope = ANY running container
+  whose name matches a library pensive.metadata (manual/external serves
+  included), (b) surfaces = dashboard panel + library strip + run-modal stop.
+- Server: `launcher_metadata_files()` walk (stat per model/quant dir — no full
+  scan), `discover_running()` (docker inspect per declared container; GPU
+  attribution = container main pid + /proc descendants ∩ nvidia-smi compute
+  apps; `managed` flag + serve_id link when a console row is active;
+  injectable probes → unit-testable). New routes: `GET /api/serves/running`,
+  `POST /api/library/models/{p}/{m}/serve/stop` — container name always
+  resolved server-side from the model's own metadata (client never supplies
+  it); launcher `--stop` verb first, `docker rm -f <container>` fallback.
+- Web: shared `runningServesHtml` (dashboard table + library chips), stop
+  wiring with toasts, dashboard live tick now refreshes GPU panel + running
+  panel together, run modal gains "■ Stop the running serve" when preflight
+  denies with container-running (re-preflights after stop → ready).
+- CLI: `hf-console running` (+--json); `serve-stop` now accepts a serve id OR
+  PROVIDER/MODEL. Fixed a latent emit/render shape bug in `serves` human
+  output (render iterated the wrapper dict; JSON path was unaffected).
+- Verified: 14/14 smoke (new `serve-discovery` check with injected probes);
+  live: real-library discovery shows the external sarvam serve (GPU 1 via pid
+  match, http up, managed=false); synthetic E2E launch → discovered as
+  managed+linked → stop via repo endpoint → container gone + row stopped.
+- **Next step**: unchanged (M5 polish list).

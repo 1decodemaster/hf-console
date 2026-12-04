@@ -26,6 +26,10 @@ class ServeIn(BaseModel):
     force: bool = False
 
 
+class ServeStopIn(BaseModel):
+    quant: str | None = None
+
+
 def _launcher_or_404(request: Request, provider: str, model: str, quant: str | None):
     """Resolve the launcher pair; when no quant is given, quant-dir launchers
     win over a model-root pair (sarvam keeps its pair inside Q4_K_M/).
@@ -194,6 +198,47 @@ def serves_list(request: Request, limit: int = 50):
     """All serve handles with live docker/HTTP state merged in."""
     rows = request.app.state.db.list_serves(limit=limit)
     return {"serves": [svc.serve_row_summary(svc.live_status(r)) for r in rows]}
+
+
+@router.get("/serves/running")
+def serves_running(request: Request):
+    """Discovered running serves across the whole library: any container whose
+    name matches a model's own pensive.metadata — console-launched or not."""
+    root = request.app.state.cfg.library_root
+    system = request.app.state.system()
+    gpus = [g for g in system.get("gpus", []) if "error" not in g]
+    db = request.app.state.db
+    return {"running": svc.discover_running(root, gpus, managed=db.active_serve)}
+
+
+@router.post("/library/models/{provider}/{model}/serve/stop")
+def serve_stop_repo(provider: str, model: str, body: ServeStopIn, request: Request):
+    """Stop a discovered running serve by model. The container name comes from
+    that model's OWN pensive.metadata (never the client); the launcher's
+    --stop verb runs first, `docker rm -f <container>` is the fallback."""
+    mdir, launcher, quant_used = _launcher_or_404(request, provider, model, body.quant)
+    container = (launcher["metadata"].get("serve") or {}).get("container")
+    if not container:
+        raise HTTPException(400, "pensive.metadata declares no container to stop")
+    quant_key = quant_used if quant_used and quant_used != "root" else None
+    db = request.app.state.db
+
+    result = svc.stop_script(launcher["script"], container)
+    row = db.active_serve(f"{provider}/{model}", quant_key)
+    if row:
+        db.update_serve(
+            row["id"],
+            state="stopped" if result["returncode"] == 0 else row["state"],
+            detail=f"stopped via discovery\n{result['output']}"[-2000:],
+        )
+        row = db.get_serve(row["id"])
+    return {
+        "ok": result["returncode"] == 0,
+        "container": container,
+        "quant": quant_used,
+        "output": result["output"],
+        "serve": svc.serve_row_summary(row) if row else None,
+    }
 
 
 @router.post("/serves/{serve_id}/stop")

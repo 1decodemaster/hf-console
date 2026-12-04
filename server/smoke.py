@@ -366,10 +366,71 @@ def svc_read(path: Path):
         return None
 
 
+@check("serve-discovery")
+def _serve_discovery():
+    """Running-serve discovery with injected probes (no docker calls)."""
+    import json as _json
+    import shutil as sh
+    import tempfile
+
+    from . import serve as svc
+
+    tmp = Path(tempfile.mkdtemp(prefix="hfc-disc-test-"))
+    try:
+        # quant-dir launcher, container up per injected probe
+        qa = tmp / "provA" / "ma" / "Q4_K_M"
+        qa.mkdir(parents=True)
+        (qa / "run.sh").write_text("#!/bin/bash\n")
+        (qa / "pensive.metadata").write_text(_json.dumps({
+            "schema": "pensive.metadata/1",
+            "serve": {"runtime": "llama.cpp", "container": "c-up", "port": 8097},
+            "status": {"tier": "proven"},
+        }))
+        # root launcher, container exited → must be filtered out
+        rb = tmp / "provB" / "mb"
+        rb.mkdir(parents=True)
+        (rb / "run.sh").write_text("#!/bin/bash\n")
+        (rb / "pensive.metadata").write_text(_json.dumps({
+            "schema": "pensive.metadata/1",
+            "serve": {"runtime": "vllm", "container": "c-down", "port": 8098},
+            "status": {"tier": "blocked"},
+        }))
+        # root launcher without run.sh — still discoverable (stop falls back to docker)
+        rc_dir = tmp / "provC" / "mc"
+        rc_dir.mkdir(parents=True)
+        (rc_dir / "pensive.metadata").write_text(_json.dumps({
+            "schema": "pensive.metadata/1",
+            "serve": {"runtime": "vllm", "container": "c-up2", "port": 0},
+            "status": {"tier": "proven"},
+        }))
+
+        states = {"c-up": "running", "c-up2": "running", "c-down": "exited"}
+        rows = svc.discover_running(
+            tmp, [],
+            state_probe=lambda n: states.get(n),
+            http_probe_fn=lambda p: False,
+            gpu_probe=lambda name, gpus: [1],
+            managed=lambda repo, q: {"id": "abc123"} if repo == "provC/mc" else None,
+        )
+        assert len(rows) == 2, rows
+        by_repo = {r["repo_id"]: r for r in rows}
+        a = by_repo["provA/ma"]
+        assert a["quant"] == "Q4_K_M" and a["container"] == "c-up", a
+        assert a["gpu_ids"] == [1] and a["managed"] is False and a["script"], a
+        c_ = by_repo["provC/mc"]
+        assert c_["quant"] is None and c_["managed"] is True and c_["serve_id"] == "abc123", c_
+        assert c_["script"] is None, "no run.sh → docker fallback expected"
+        assert "provB/mb" not in by_repo, "exited container must not appear"
+    finally:
+        sh.rmtree(tmp, ignore_errors=True)
+    return "discovery: quant derivation, managed flag, exited filtered, docker-fallback shape"
+
+
 def main() -> int:
     for fn in (_config, _theme, _db, _scan, _paths, _system, _readme,
                _delete_root_variant, _response_cache, _hub,
-               _serve_decision, _serve_launcher, _serve_metadata_live):
+               _serve_decision, _serve_launcher, _serve_metadata_live,
+               _serve_discovery):
         fn()
     width = max(len(n) for n, _, _ in CHECKS)
     failed = 0
