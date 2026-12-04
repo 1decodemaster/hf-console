@@ -410,6 +410,10 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   `journalctl --user -u hf-console` instead. `pkill uvicorn` cannot tell the
   service's process from a manual one. Also: `scripts/run.sh` defaults to
   127.0.0.1 — a manual instance that wins the port race silently kills LAN
-  access while localhost keeps working (deceptive). Candidate hardening: a
-  run.sh guard that refuses (and points at the service) when the unit is active.
+  access while localhost keeps working (deceptive). Hardening applied: a
+  run.sh guard now refuses (and points at the service) when the unit is active.
+  Deliberately NOT added: `SuccessExitStatus=143` on the unit — with
+  `Restart=on-failure`, classifying an external SIGTERM (stray pkill) as failure
+  is what makes the service self-heal; the red `failed` state after a deliberate
+  `systemctl --user stop` is cosmetic (exit 143 = uvicorn's clean SIGTERM exit).
 - **Next step**: unchanged (M5 polish list).
