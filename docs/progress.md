@@ -380,3 +380,36 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   MISS; usage event → summary invalidated (MISS). CLI unchanged. One bug caught
   live: missing JSONResponse import in routes/misc.py (500) — fixed.
 - **Next step**: unchanged (M5 polish list).
+
+### 2026-12-04 · Session 2b (fix: server down after reboot — port squat)
+
+- User-reported: server unreachable over LAN since last shutdown. User had run
+  `./scripts/run.sh` (per README) after reboot → "port already in use" → then
+  `kill`/`pkill` on the uvicorn process.
+- Root cause chain (journalctl + process forensics; user action order confirmed
+  post-hoc — the rogue cmdline exactly matched `scripts/run.sh` defaults):
+  1. systemd service auto-started at boot (00:55) on 0.0.0.0:8790 — healthy,
+     LAN worked (tailscale browser hit at 00:59).
+  2. User's `run.sh` attempt correctly failed EADDRINUSE (service held the port).
+  3. User's `kill`/`pkill` hit **the service's uvicorn** (SIGTERM → exit 143 at
+     01:00:33). Uvicorn's graceful drain lingered ~30 s on the user's open
+     browser keep-alive connections — but it closes the LISTENER immediately,
+     so the port looked free while the old process was still dying.
+  4. User re-ran `run.sh` at 01:00:30 inside that window → bound 127.0.0.1:8790
+     (run.sh's default host) — localhost-only, no LAN.
+  5. systemd auto-restarted the service (01:00:37 onward) → EADDRINUSE crash
+     loop (restart counter 25+) against the manual instance → console down.
+- Fix: verified no in-flight jobs on the manual instance (`hf-console jobs
+  --json` — all `done`), killed the rogue `uv run`/uvicorn tree, `systemctl
+  --user reset-failed hf-console && start`. Verified: listens 0.0.0.0:8790;
+  shell 200 + authed /api/health 200 on localhost, LAN 192.168.1.234, tailscale
+  100.72.1.84; CLI green.
+- Lesson: with the systemd service installed (Session 1e), **run.sh is redundant
+  and the service is the deployment of record** — don't run it to "bring the
+  server up after reboot"; check `systemctl --user status hf-console` /
+  `journalctl --user -u hf-console` instead. `pkill uvicorn` cannot tell the
+  service's process from a manual one. Also: `scripts/run.sh` defaults to
+  127.0.0.1 — a manual instance that wins the port race silently kills LAN
+  access while localhost keeps working (deceptive). Candidate hardening: a
+  run.sh guard that refuses (and points at the service) when the unit is active.
+- **Next step**: unchanged (M5 polish list).
