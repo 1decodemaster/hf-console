@@ -163,8 +163,17 @@ class ApiClient:
     def serves(self) -> list[dict]:
         return self.get("/api/serves")["serves"]
 
+    def running(self) -> list[dict]:
+        return self.get("/api/serves/running")["running"]
+
     def serve_stop(self, serve_id: str) -> dict:
         return self.post(f"/api/serves/{serve_id}/stop")
+
+    def serve_stop_repo(self, provider: str, name: str, quant: str | None = None) -> dict:
+        return self.post(
+            f"/api/library/models/{provider}/{name}/serve/stop",
+            {"quant": quant},
+        )
 
     def serve_logs(self, serve_id: str, tail: int = 100) -> dict:
         return self.get(f"/api/serves/{serve_id}/logs", params={"tail": tail})

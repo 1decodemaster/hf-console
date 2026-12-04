@@ -788,7 +788,8 @@ def serves(
     except ApiError as e:
         fail(e)
 
-    def render(rows):
+    def render(d):
+        rows = d["serves"]
         t = Table(box=None, header_style="accent")
         t.add_column("id", style="muted")
         t.add_column("state")
@@ -856,6 +857,81 @@ def serve_logs(
     else:
         console.print(f"[muted]source: {data.get('source')}[/muted]")
         console.print(data.get("logs") or "(empty)")
+
+
+@app.command("running")
+def running(
+    url: UrlOpt = None,
+    json_flag: JsonFlag = False,
+):
+    """Models currently serving (docker-discovered via pensive.metadata)."""
+    is_json(json_flag)
+    c = get_client(url)
+    try:
+        data = c.running()
+    except ApiError as e:
+        fail(e)
+
+    def render(d):
+        rows = d["running"]
+        if not rows:
+            console.print("[muted]nothing serving right now[/muted]")
+            return
+        t = Table(box=None, header_style="accent")
+        t.add_column("model")
+        t.add_column("where")
+        t.add_column("endpoint")
+        t.add_column("state")
+        t.add_column("tracked", style="muted")
+        for s in rows:
+            t.add_row(
+                s["repo_id"] + (f" ({s['quant']})" if s.get("quant") else ""),
+                f"GPU {','.join(map(str, s.get('gpu_ids') or [])) or '—'}"
+                f" · :{s.get('port') or '—'} · {s.get('container') or '—'}",
+                (s.get("endpoint") or "—").replace("<host>", "…"),
+                "[success]up[/]" if s.get("http_up") else "loading",
+                "console" if s.get("managed") else "external",
+            )
+        console.print(t)
+
+    emit({"running": data}, render)
+
+
+@app.command("serve-stop")
+def serve_stop(
+    target: str = typer.Argument(..., help="serve id, or PROVIDER/MODEL to stop a discovered serve"),
+    quant: str = typer.Option(None, "--quant", "-q", help="quant variant (repo form only)"),
+    url: UrlOpt = None,
+    json_flag: JsonFlag = False,
+):
+    """Stop a serve — by console id, or by PROVIDER/MODEL (container name is
+    resolved from that model's own pensive.metadata; --stop verb preferred)."""
+    is_json(json_flag)
+    c = get_client(url)
+    if "/" in target:
+        provider, name = split_repo(target)
+        try:
+            data = c.serve_stop_repo(provider, name, quant)
+        except ApiError as e:
+            fail(e)
+    else:
+        try:
+            data = c.serve_stop(target)
+        except ApiError as e:
+            fail(e)
+    if is_json():
+        out_json(data)
+        return
+    ok = data.get("ok")
+    console.print(
+        f"[{'success' if ok else 'danger'}]{'✓ stopped' if ok else '✗ stop failed'}[/]"
+        f" — {data.get('container')}"
+    )
+    if data.get("serve"):
+        console.print(f"[muted]console serve {data['serve']['id']} → {data['serve']['state']}[/muted]")
+    if not ok:
+        console.print(data.get("output") or "")
+        raise typer.Exit(1)
 
 
 def run() -> None:

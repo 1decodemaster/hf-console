@@ -33,6 +33,7 @@ clear refusal reason, never an exception.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import time
@@ -165,6 +166,133 @@ def http_probe(port: int) -> bool:
         except Exception:  # noqa: BLE001 — probe is best-effort by design
             continue
     return False
+
+
+# --------------------------------------------------------------------------- #
+# Discovery: running serves across the whole library
+# --------------------------------------------------------------------------- #
+
+def launcher_metadata_files(root: Path) -> list[tuple[str, str, Path, dict]]:
+    """(provider, model, dir, metadata) for every pensive.metadata in the library.
+
+    Checks each model dir and its first-level subdirs (quant dirs) — the two
+    places push-to-pensive publishes to. Read-only; cost ≈ one stat per dir.
+    """
+    found: list[tuple[str, str, Path, dict]] = []
+    if not root.is_dir():
+        return found
+    try:
+        providers = [p for p in os.scandir(root) if p.is_dir(follow_symlinks=False)]
+    except OSError:
+        return found
+    for provider in providers:
+        try:
+            models = [m for m in os.scandir(provider.path) if m.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for model in models:
+            model_dir = Path(model.path)
+            candidates = [model_dir]
+            try:
+                candidates.extend(
+                    Path(d.path) for d in os.scandir(model.path)
+                    if d.is_dir(follow_symlinks=False) and not d.name.startswith(".")
+                )
+            except OSError:
+                pass
+            for d in candidates:
+                meta_path = d / "pensive.metadata"
+                if not meta_path.is_file():
+                    continue
+                meta = _read_metadata(meta_path)
+                if meta is None:
+                    continue
+                found.append((provider.name, model.name, d, meta))
+    return found
+
+
+def _descendant_pids(pid: int, depth: int = 2) -> set[int]:
+    """pid + descendants (engines spawn worker children that hold the GPU)."""
+    pids = {pid}
+    for _ in range(depth):
+        nxt: set[int] = set()
+        for p in pids:
+            try:
+                with open(f"/proc/{p}/task/{p}/children", encoding="utf-8") as f:
+                    nxt.update(int(x) for x in f.read().split())
+            except (OSError, ValueError):
+                continue
+        if not nxt:
+            break
+        pids |= nxt
+    return pids
+
+
+def container_gpu_ids(name: str, gpus: list[dict]) -> list[int]:
+    """Best-effort GPU indices for a container: its main pid (docker inspect)
+    plus descendants, intersected with nvidia-smi compute apps per GPU."""
+    rc, out = docker("inspect", "-f", "{{.State.Pid}}", name)
+    if rc != 0:
+        return []
+    try:
+        pids = _descendant_pids(int(out.strip()))
+    except ValueError:
+        return []
+    hits: set[int] = set()
+    for g in gpus:
+        if any(p.get("pid") in pids for p in g.get("procs", [])):
+            hits.add(g["index"])
+    return sorted(hits)
+
+
+def discover_running(
+    root: Path,
+    gpus: list[dict],
+    *,
+    state_probe=container_state,
+    http_probe_fn=http_probe,
+    gpu_probe=container_gpu_ids,
+    managed=None,
+) -> list[dict]:
+    """All launcher-declared containers currently running, across the library.
+
+    A container belongs to a model iff its name matches that model's OWN
+    pensive.metadata (server-resolved — never client-supplied). `managed` is a
+    callable(repo_id, quant) -> serve row | None marking console-tracked serves.
+    """
+    entries: list[dict] = []
+    for provider, model, mdir, meta in launcher_metadata_files(root):
+        serve = meta.get("serve") or {}
+        status = meta.get("status") or {}
+        container = serve.get("container")
+        if not container:
+            continue
+        if state_probe(container) != "running":
+            continue
+        repo_id = f"{provider}/{model}"
+        quant = None if mdir == root / provider / model else mdir.name
+        port = int(serve.get("port") or 0)
+        row = managed(repo_id, quant) if managed else None
+        script = mdir / "run.sh"
+        entries.append({
+            "repo_id": repo_id,
+            "quant": quant,
+            "container": container,
+            "state": "running",
+            "http_up": bool(port) and http_probe_fn(port),
+            "port": port,
+            "gpu_ids": gpu_probe(container, gpus),
+            "runtime": serve.get("runtime"),
+            "image": serve.get("image"),
+            "tier": status.get("tier"),
+            "measured": status.get("measured"),
+            "managed": bool(row),
+            "serve_id": row["id"] if row else None,
+            "script": str(script) if script.is_file() else None,
+            "endpoint": f"http://<host>:{port}/v1" if port else None,
+        })
+    entries.sort(key=lambda e: e["repo_id"])
+    return entries
 
 
 # --------------------------------------------------------------------------- #

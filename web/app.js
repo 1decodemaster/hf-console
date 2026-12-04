@@ -267,6 +267,9 @@ async function dashboard() {
         <div class="hint">${system.gpus.filter((g) => !g.error).map((g) => `${g.mem_used_mb / 1024 | 0}GB used`).join(" · ") || "—"}</div></div>
     </div>
 
+    <div class="panel" id="running-panel"><h2>Running models <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· docker-discovered · live</span></h2>
+      <div id="running-body"><span class="muted">loading…</span></div></div>
+
     <div class="panel" id="gpu-panel"><h2>GPUs & consumers <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· live, auto-refreshing</span></h2>
       <div class="gpu-grid">${gpuPanelInner(system.gpus)}</div></div>
 
@@ -284,14 +287,23 @@ async function dashboard() {
       </div>
     </div>`;
 
-  // the GPU panel is a dynamic section — refresh it independently of the cache
-  setRefresh(async () => {
+  // GPU panel + running-models panel are dynamic sections — refreshed
+  // independently of the page cache (docker is the source of truth)
+  const tickLive = async () => {
     try {
-      const sys = await api("/api/system", { silent: true });
+      const [sys, running] = await Promise.all([
+        api("/api/system", { silent: true }),
+        api("/api/serves/running", { silent: true }),
+      ]);
       const el = $("#gpu-panel .gpu-grid");
       if (el) el.innerHTML = gpuPanelInner(sys.gpus);
+      const rb = $("#running-body");
+      if (rb) rb.innerHTML = runningServesHtml(running.running, false);
+      wireRunningStops(tickLive);
     } catch { /* transient */ }
-  }, 5000);
+  };
+  setRefresh(tickLive, 5000);
+  tickLive();
 }
 
 /* ---------- library ---------- */
@@ -317,6 +329,7 @@ async function libraryPage(provider) {
   view.innerHTML = `
     <div class="page-title"><h1>Library</h1>
       <span class="sub">${libraryCache.totals.models} models · ${fmtBytes(libraryCache.totals.bytes)}</span></div>
+    <div id="library-running"></div>
     <div class="library-layout">${sidebar}
       <div>
         <input class="search-input" id="model-filter" placeholder="filter models…">
@@ -359,6 +372,22 @@ async function libraryPage(provider) {
     });
   });
   render();
+
+  // running-models strip (docker-discovered; hidden when nothing serves)
+  try {
+    const running = (await api("/api/serves/running", { silent: true })).running;
+    const strip = $("#library-running");
+    if (strip && running?.length) {
+      strip.innerHTML = `<div class="panel running-strip-panel">${runningServesHtml(running, true)}</div>`;
+      wireRunningStops(async () => {
+        try {
+          const fresh = (await api("/api/serves/running", { silent: true })).running;
+          if (strip) strip.innerHTML = fresh?.length
+            ? `<div class="panel running-strip-panel">${runningServesHtml(fresh, true)}</div>` : "";
+        } catch { /* transient */ }
+      });
+    }
+  } catch { /* discovery unavailable — strip stays empty */ }
 }
 
 /* ---------- model page ---------- */
@@ -728,12 +757,32 @@ function runModal(provider, name, info) {
     <div class="kv-row"><span class="k">port</span><span>${plan.port || "—"} ${plan.port_free ? "free" : "IN USE"}</span></div>
     <div class="kv-row"><span class="k">container</span><span>${h(plan.container || "—")}${plan.container_state ? ` (${h(plan.container_state)})` : " (not present)"}</span></div>
     ${meta.notes ? `<div class="muted" style="font-size:12px;margin-top:8px">notes: ${h(meta.notes)}</div>` : ""}
+    ${plan.container_state === "running" ? `
+      <div class="actions" style="margin-top:8px">
+        <button class="btn danger" id="run-stop-running">■ Stop the running serve (${h(plan.container)})</button>
+      </div>` : ""}
     <div class="actions">
       <button class="btn" onclick="closeModal()">Cancel</button>
       <button class="btn primary" id="run-go" ${pf.decision === "deny" ? "disabled" : ""}>
         ${pf.decision === "confirm" ? "Launch anyway" : `Launch on GPU ${plan.gpus.join(", ") || "—"}`}
       </button>
     </div>`);
+  const stopRunning = $("#run-stop-running");
+  if (stopRunning) {
+    stopRunning.addEventListener("click", async () => {
+      stopRunning.disabled = true;
+      stopRunning.textContent = "stopping…";
+      try {
+        const r = await api(`/api/library/models/${encodeURIComponent(provider)}/${encodeURIComponent(name)}/serve/stop`, {
+          method: "POST",
+          body: { quant: info.quant === "root" ? null : info.quant },
+        });
+        toast(r.ok ? `✓ stopped ${r.container}` : `✗ stop failed: ${r.output || ""}`, r.ok ? "success" : "error");
+        const fresh = await api(`/api/library/models/${encodeURIComponent(provider)}/${encodeURIComponent(name)}/serve`);
+        runModal(provider, name, fresh); // re-decide with the GPU/port freed
+      } catch { /* toast shown */ }
+    });
+  }
   const go = $("#run-go");
   go.addEventListener("click", async () => {
     go.disabled = true;
@@ -762,6 +811,59 @@ function runModal(provider, name, info) {
       }
     }
   });
+}
+
+/* ---------- running serves (docker-discovered across the library) ---------- */
+
+function runningServesHtml(list, compact) {
+  if (!list || !list.length) {
+    return compact ? "" :
+      `<div class="muted">nothing serving right now — ▶ Run a model with a launcher</div>`;
+  }
+  const stopBtn = (s) => `<button class="btn small danger" data-run-provider="${h(s.repo_id.split("/")[0])}" data-run-model="${h(s.repo_id.split("/").slice(1).join("/"))}" data-run-quant="${h(s.quant || "")}">stop</button>`;
+  if (compact) {
+    return `<div class="running-strip">${list.map((s) => `
+      <span class="running-chip">
+        ${s.state === "running" ? '<span class="dot-up"></span>' : ""}
+        <a href="#/model/${encodeURIComponent(s.repo_id.split("/")[0])}/${encodeURIComponent(s.repo_id.split("/").slice(1).join("/"))}">${h(s.repo_id)}${s.quant ? " · " + h(s.quant) : ""}</a>
+        <span class="muted">${s.runtime || "?"}</span>
+        ${s.gpu_ids?.length ? `<span class="muted">GPU ${s.gpu_ids.join(",")}</span>` : ""}
+        ${s.port ? `<span class="muted">:${s.port}${s.http_up ? " up" : ""}</span>` : ""}
+        ${s.managed ? "" : badge("external", "")}
+        ${stopBtn(s)}
+      </span>`).join("")}</div>`;
+  }
+  return `<table class="tbl">
+    <thead><tr><th>model</th><th>where</th><th>endpoint</th><th>state</th><th></th></tr></thead>
+    <tbody>
+      ${list.map((s) => `
+        <tr>
+          <td><a href="#/model/${encodeURIComponent(s.repo_id.split("/")[0])}/${encodeURIComponent(s.repo_id.split("/").slice(1).join("/"))}">${h(s.repo_id)}</a>
+            ${s.quant ? " " + badge(s.quant, "quant") : ""} ${s.tier ? badge(s.tier, { proven: "ok", offload: "warn", blocked: "danger" }[s.tier] || "") : ""}</td>
+          <td class="mono-cell">${s.gpu_ids?.length ? `GPU ${s.gpu_ids.join(",")} · ` : ""}:${s.port || "—"} · ${h(s.container || "—")}</td>
+          <td class="mono-cell">${s.http_up && s.port
+            ? `<a href="http://${location.hostname}:${s.port}/v1" target="_blank" rel="noopener">:${s.port}/v1 ↗</a>`
+            : `<span class="muted">:${s.port || "—"}/v1</span>`}</td>
+          <td>${s.http_up ? badge("up", "ok") : badge("loading", "")}${s.managed ? "" : " " + badge("external", "")}</td>
+          <td class="num">${stopBtn(s)}</td>
+        </tr>`).join("")}
+    </tbody></table>`;
+}
+
+function wireRunningStops(refresh) {
+  document.querySelectorAll("[data-run-provider]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      b.textContent = "stopping…";
+      try {
+        const r = await api(
+          `/api/library/models/${encodeURIComponent(b.dataset.runProvider)}/${encodeURIComponent(b.dataset.runModel)}/serve/stop`,
+          { method: "POST", body: { quant: b.dataset.runQuant || null } },
+        );
+        toast(r.ok ? `✓ stopped ${r.container}` : `✗ stop failed: ${r.output || "see logs"}`, r.ok ? "success" : "error");
+      } catch { /* toast shown */ }
+      refresh && refresh();
+    }));
 }
 
 /* ---------- discover ---------- */

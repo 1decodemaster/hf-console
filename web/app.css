@@ -484,3 +484,25 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* running-models strip (docker-discovery) */
+.running-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+.running-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+  border-radius: 999px;
+  padding: 4px 8px 4px 10px;
+  font-size: 12.5px;
+}
+.running-chip .muted { font-size: 11.5px; }
+.running-strip-panel { margin-bottom: 16px; padding: 10px 12px; }
+.dot-up {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-success);
+  display: inline-block;
+}
