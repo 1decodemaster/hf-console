@@ -446,3 +446,41 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .live-toggle input { accent-color: var(--c-accent); cursor: pointer; }
 
 #btn-refresh { font-size: 14px; line-height: 1; padding: 3px 10px; }
+
+/* ---------- serve launcher (run.sh + pensive.metadata) ---------- */
+
+.badge.tier-proven { color: var(--c-success); }
+.badge.tier-offload { color: var(--c-warning); }
+.badge.tier-blocked { color: var(--c-danger); }
+.badge.st-up { color: var(--c-success); }
+.badge.st-launching { color: var(--c-info); }
+.badge.st-failed { color: var(--c-danger); }
+.badge.st-stopped { color: var(--c-text-muted); }
+
+.serve-where {
+  border: 1px solid color-mix(in srgb, var(--c-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--c-accent) 8%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  margin: 10px 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.serve-where a { color: var(--c-accent); }
+
+.kv-row { display: flex; gap: 10px; font-size: 12.5px; margin: 3px 0; }
+.kv-row .k { color: var(--c-text-muted); min-width: 100px; }
+
+.logs-pre {
+  max-height: 340px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated: 2026-12-01 (M1 in progress). If you change behavior, change this file
+Last updated: 2026-12-04 (serve launchers). If you change behavior, change this file
 in the same commit (see `AGENTS.md` §1).
 
 ## Purpose
@@ -19,10 +19,11 @@ web/ (SPA, zero-build)      cli/ (typer + rich, --json everywhere)
 server/main.py ── FastAPI app, mounts web/, OpenAPI at /docs
   ├─ routes/      HTTP layer only; parses/validates, delegates, shapes responses
   ├─ config.py    paths, port, token resolution, feature flags (env > config.toml > defaults)
-  ├─ db.py        SQLite (data/console.db): jobs, usage/download events, kv cache
+  ├─ db.py        SQLite (data/console.db): jobs, usage/download events, serves, kv cache
   ├─ library.py   read-only scanner of the library root → providers/models/quants/files
   ├─ hub.py       huggingface_hub wrapper: whoami, search, model info, raw README fetch
   ├─ jobs.py      download queue (worker threads), progress, cancel, disk pre-check
+  ├─ serve.py     run.sh + pensive.metadata launchers: discovery, pre-flight, launch/stop
   ├─ metrics.py   event recording + aggregates (top used, downloads 30d, disk by provider)
   ├─ system.py    host facts: nvidia-smi (GPUs + compute procs), df/lsblk, /proc cpu+ram
   └─ readme.py    markdown → sanitized HTML, relative URLs → huggingface.co resolve URLs
@@ -59,6 +60,9 @@ theme.json ── single source of design tokens → injected as CSS vars into w
   model_type), `*.index.json` (`metadata.total_size` → weight bytes), README YAML
   frontmatter (`license`, `pipeline_tag`). Scanner output is authoritative for
   *what exists on disk*; DB caches only volatile aggregates if ever needed.
+- **Launcher flags**: every variant also reports `launcher` (`run.sh` +
+  `pensive.metadata` published side-by-side) and models report a derived
+  `runnable` flag — two stat calls per variant, powers the web Run control.
 
 ## Download pipeline (mirrors legacy scripts exactly)
 
@@ -90,6 +94,57 @@ theme.json ── single source of design tokens → injected as CSS vars into w
    Known nuance: re-running a download over an already-complete dir records the
    dir size as "downloaded" even though files were only verified — accepted for
    now; documented here so nobody is surprised by the 30-day series.
+
+## Serve launchers (`run.sh` + `pensive.metadata`)
+
+Some model dirs carry a launcher pair published by pensive-ai-research's
+`push-to-pensive.sh` (8 as of 2026-12-04): a `run.sh` script next to a
+`pensive.metadata` JSON (`schema: pensive.metadata/1`) — at the **quant dir**
+level (e.g. `sarvamai/sarvam-30b-gguf/Q4_K_M/`) or the **model root**. Upstream
+`inference/run.sh` files that ship inside some repos are never treated as
+launchers. `server/serve.py` turns these into a one-click Run:
+
+- **Discovery** (`find_launcher`): quant dir first, then model root; a pair with
+  unparseable metadata counts as absent. Route-level: no quant given →
+  quant-dir launchers win over a root pair.
+- **Pre-flight** (`decide`, pure + unit-tested): against LIVE host facts.
+  - `requires.gpus_free` N GPUs must each have `min_gpu_free_gb_per_gpu` *free*
+    VRAM (a GPU at ≤ 2 GiB used counts as idle — mirrors the launchers' own
+    `GPU_FREE_MIB_MAX=2000` exclusivity gate).
+  - Idle GPUs win (most free VRAM first, lowest index on ties). A
+    partially-used GPU with enough free VRAM is used directly when
+    `exclusive: false` (sharing warning); when `exclusive: true` the decision
+    is **confirm** — the user is asked, and warned that the script's own gate
+    may still refuse. The console never overrides script internals.
+  - Fewer qualifying GPUs than needed → **deny** with a per-GPU breakdown of
+    who holds what. Running serves are never stopped automatically.
+  - Host RAM (`min_host_ram_avail_gb`), port (`port_free`, socket bind test),
+    weights present, container state (`docker inspect`), an already-tracked
+    console serve (dedupe, like downloads) and `status.tier`
+    (`blocked` → confirm with `blocked_reason`; `offload` → warning) are all
+    enforced; every reason accumulates, decision = worst severity.
+  - When a live serve owns the resources (container running / console serve
+    active), resource checks are skipped — the actionable reason is "already
+    running".
+- **GPU arg contract** (from the launchers themselves): `serve.run_command`
+  containing `<gpu_id>` → the chosen GPU id is passed as the first bare arg
+  (single-GPU recipes map it to `GPU_ID`/`GPU`/`CUDA_VISIBLE_DEVICES`);
+  multi-GPU recipes take no arg. `serve.gpu.count == 1` is the fallback.
+- **Launch**: `bash run.sh --serve [gpu_id]` runs synchronously (bounded
+  300 s — the scripts return once the container starts; the engine keeps
+  loading inside docker). Serve rows live in the `serves` table; **docker is
+  the source of truth** — `live_status()` merges `docker inspect` + an HTTP
+  probe (`/health`, then `/v1/models`) into every read and writes state back
+  (`launching|up|failed|stopped`). A successful launch records a `load` usage
+  event (engine = runtime, note = GPU/port/container).
+- **Stop**: the launcher's own `--stop` verb; `docker rm -f <container>` only
+  as fallback when the script is gone, and only ever for that recipe's
+  container.
+- **Where it lands is always surfaced**: every response/UI view states GPU
+  ids, port, container name, image — the web modal highlights it (`serve-where`)
+  and the endpoint link appears once the serve is up.
+- The script remains the final authority (shard counts, its own exclusivity
+  gates) — the console only refuses early with a human answer.
 
 ## Metrics model
 
@@ -163,6 +218,11 @@ cache state. The CLI is unaffected (same data, headers available).
 | `DELETE /api/library/models/{provider}/{model}?confirm=<model>` | delete whole model |
 | `DELETE /api/library/models/{provider}/{model}/quants/{quant}?confirm=<quant>` | delete one quant variant |
 | `POST /api/library/models/{provider}/{model}/usage` | record usage event |
+| `GET /api/library/models/{provider}/{model}/serve?quant=` | launcher info + live pre-flight (ready/confirm/deny + plan) |
+| `POST /api/library/models/{provider}/{model}/serve` | launch via run.sh (`{quant?, force?}`); 409 carries preflight |
+| `GET /api/serves` | serve handles + live docker/HTTP state |
+| `POST /api/serves/{id}/stop` | stop a serve (launcher `--stop`) |
+| `GET /api/serves/{id}/logs?tail=` | docker logs tail (launcher output fallback) |
 | `GET /api/hub/whoami` | account linked via token |
 | `GET /api/hub/search?q=&author=&limit=` | hub discovery |
 | `GET /api/hub/models/{repo_id}` | hub model info incl. file sizes, gated flag |
@@ -175,8 +235,10 @@ cache state. The CLI is unaffected (same data, headers available).
 ## Extension points (planned, not built)
 
 - **`/api/inference/*`** namespace for `~/workspace/github/pensive-ai-research`:
-  register inference scripts, launch against a local model path (already resolved by
-  this console), stream logs, record usage automatically. Design constraint kept
+  partially realized by the serve-launcher feature (`server/serve.py`, 2026-12-04) —
+  the console now launches/stops the published `run.sh` recipes itself. A future
+  `/api/inference/*` namespace would cover recipe *authoring* (push-to-pensive)
+  and run-log bookkeeping, which still live in that repo. Design constraint kept
   today: library detail responses always include absolute local paths per quant so
   external tools never re-derive them.
 - **Local agent integration**: agents drive the console via CLI `--json` (or OpenAPI

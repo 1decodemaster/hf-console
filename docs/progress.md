@@ -17,6 +17,7 @@
 | M3 · web UI | ✅ done | dashboard, library browser, model page + README, discover, jobs, system; static checks pass (no headless browser on box for visual pass) |
 | M4 · E2E verification | ✅ done (early) | tiny-model download → verify → usage → delete performed live during M1 |
 | M5 · merge + docs sweep | ⬜ | final merge, docs sweep, tag v0.1.0 |
+| M6 · serve launchers | ✅ done | run.sh + pensive.metadata pre-flight/launch/stop + web Run control + CLI; live-verified (see Session 2c) |
 
 Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §4).
 
@@ -25,9 +26,9 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
 1. **Optional polish (M5)**:
    - Visual pass on the web UI with a real browser (none available on this box —
      static checks only: `node --check web/app.js` + id cross-check).
-   - `pensive-ai-research` integration when that repo exists: `/api/inference/*`
-     namespace design already sketched in architecture.md §Extension points; the
-     model detail API already exposes absolute local paths per quant.
+   - `pensive-ai-research` integration: serve-launcher side is DONE (M6) — the
+     console launches/stops published `run.sh` recipes; what remains on that
+     repo's side is recipe authoring (`push-to-pensive`) + run-log bookkeeping.
    - Consider surfacing `~/.cache/huggingface` (84 GB legacy hub cache) as a
      secondary read-only root via `extra_roots`.
    - Tag v0.1.0.
@@ -89,6 +90,25 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
 - **2026-12-01 · markdown rendering mutates parsed tokens then renders them**
   (`md.parse` → mutate → `md.renderer.render`) — `md.render()` re-parses and would
   silently drop the URL rewrites (caught by smoke test).
+- **2026-12-04 · Serve launchers never override script internals** (M6). The
+  console pre-flights `pensive.metadata` and refuses early with a human answer,
+  but `run.sh` stays the final authority — when the user confirms a launch on a
+  partially-used GPU for an exclusive recipe, we launch as-is and surface the
+  script's own gate refusal in the serve logs (no `GPU_FREE_MIB_MAX`-style env
+  overrides injected; that would be script-specific knowledge leaking into the
+  generic wrapper).
+- **2026-12-04 · Docker is the source of truth for serve state** — the `serves`
+  table is only a handle. `live_status()` merges `docker inspect` + HTTP probe
+  into every read and writes state back; nothing is killed at server restart
+  (containers outlive the console by design).
+- **2026-12-04 · `inference/run.sh` is NOT a launcher** — some HF repos ship their
+  own `inference/run.sh` (DeepSeek dirs, 382–1759 bytes). Only a `run.sh` +
+  `pensive.metadata` pair at model-root or quant-dir level (push-to-pensive
+  convention) counts; the smoke check pins this.
+- **2026-12-04 · Confirm-level denials are forceable, deny-level are not** —
+  POST `/serve` returns 409 with the full preflight; `force: true` proceeds
+  through confirm (partial-fit on exclusive recipe, exited container, blocked
+  tier) but never through deny (no GPUs, no RAM, port busy, already running).
 
 ## Session log
 
@@ -417,3 +437,50 @@ Worktree strategy: feature work in `../hf-console-wt-<name>` (see `AGENTS.md` §
   is what makes the service self-heal; the red `failed` state after a deliberate
   `systemctl --user stop` is cosmetic (exit 143 = uvicorn's clean SIGTERM exit).
 - **Next step**: unchanged (M5 polish list).
+
+### 2026-12-04 · Session 2c (M6: serve launchers — run.sh + pensive.metadata)
+
+- User request: one-click "Run" for models that carry the pensive-ai-research
+  launcher pair (`run.sh` + `pensive.metadata/1`, 8 published) — decide GPU args
+  from the metadata + live GPU state, prompt when resources are short, never
+  disturb running serves, always show where a serve lands; grey out the control
+  for models without a launcher.
+- Server: `server/serve.py` (discovery incl. the `inference/run.sh` exclusion,
+  pure pre-flight `decide()`, launch/stop/live-status via docker CLI), routes in
+  `server/routes/serve.py` (info/preflight, launch with 409+preflight and
+  force-gating, serves list, stop, logs), `serves` table + methods in db.py,
+  scanner `launcher` flags + model `runnable` flag. `decide()` rules: free-VRAM
+  floor per GPU from `requires`, idle preference (≤2 GiB used, mirroring the
+  launchers' `GPU_FREE_MIB_MAX`), partial-fit allowed when `exclusive:false`,
+  confirm-gated when exclusive, deny with per-GPU holder breakdown otherwise;
+  RAM/port/weights/container/tier checks accumulate; GPU arg passed iff
+  `serve.run_command` contains `<gpu_id>` (verified against all 8 metadata
+  files). Docker is the serve-state source of truth (`live_status` merges
+  inspect + /health probe, writes back).
+- Web: model page ▶ Run button (disabled + tooltip when no launcher; tier badge
+  when present), run modal with the WHERE highlight (GPU · port · container ·
+  endpoint), per-GPU eligibility table, reasons/warnings, "Launch anyway" for
+  confirm, live Serve panel (logs + stop); Jobs page gained a live Serves
+  section. CSS only via theme vars. `api()` now attaches error bodies (409
+  preflight round-trip).
+- CLI: `serve-info`, `serve [--force]` (renders 409 preflight, exit 1 on
+  refusal), `serves`, `serve-stop`, `serve-logs` — all with `--json`.
+- Live-verified (test server :8791/:8792 + worktree DB): sarvam preflight →
+  deny "container already running" (true at test time); DeepSeek-V4.1-Flash →
+  deny with 3 stacked reasons (exited container, blocked tier, needs 2×76 GB);
+  GLM KT → deny short by 3 GB on GPU1; full synthetic E2E (busybox container in
+  /tmp/opencode/test-lib): ready-with-sharing-warning → launch on GPU 1 with
+  arg → live state → stop → container gone; double-launch dedupe 409; usage
+  events recorded; CLI human + --json verified. One logic bug caught live
+  (confirm-level reasons masked the GPU deny — resource checks now skip only
+  when a live serve owns the resources) + one rich-markup tag bug.
+- Smoke: `serve-decision` (10-case matrix), `serve-launcher` (discovery +
+  inference/ exclusion + broken JSON), `serve-metadata-live` (all 8 real files
+  parse; run_command/gpus_free consistency) → 13/13.
+- Docs: architecture.md §Serve launchers + API table rows; decisions recorded
+  (no script-internals override; docker as truth; inference/run.sh exclusion;
+  force semantics).
+- **Next step**: unchanged (M5 polish list). When a GPU is actually free, the
+  first real one-click launch (e.g. sarvam after stopping the manual container)
+  is the remaining behavioral check — the preflight/launch path itself is
+  E2E-verified synthetically.

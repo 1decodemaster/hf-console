@@ -59,6 +59,21 @@ CREATE TABLE IF NOT EXISTS delete_events (
     freed_bytes INTEGER,
     path        TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS serves (
+    id          TEXT PRIMARY KEY,
+    repo_id     TEXT NOT NULL,
+    quant       TEXT,
+    script_path TEXT NOT NULL,
+    container   TEXT,
+    port        INTEGER,
+    gpu_ids     TEXT,
+    image       TEXT,
+    runtime     TEXT,
+    state       TEXT NOT NULL DEFAULT 'launching', -- launching|up|failed|stopped
+    detail      TEXT,
+    created_at  REAL NOT NULL,
+    updated_at  REAL
+);
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -242,6 +257,68 @@ class Database:
                 "SELECT * FROM download_events ORDER BY ts DESC LIMIT ?", (limit,)
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- serves (run.sh launcher handles) ------------------------------------
+
+    def create_serve(
+        self,
+        repo_id: str,
+        quant: str | None,
+        script_path: str,
+        container: str | None,
+        port: int | None,
+        gpu_ids: str | None,
+        image: str | None,
+        runtime: str | None,
+        detail: str | None = None,
+    ) -> str:
+        serve_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO serves (id, repo_id, quant, script_path, container,"
+                " port, gpu_ids, image, runtime, state, detail, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?, 'launching', ?, ?, ?)",
+                (serve_id, repo_id, quant, script_path, container, port, gpu_ids,
+                 image, runtime, detail, time.time(), time.time()),
+            )
+            self._conn.commit()
+        return serve_id
+
+    def update_serve(self, serve_id: str, **fields) -> None:
+        if not fields:
+            return
+        fields.setdefault("updated_at", time.time())
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE serves SET {cols} WHERE id = ?", (*fields.values(), serve_id)
+            )
+            self._conn.commit()
+
+    def get_serve(self, serve_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM serves WHERE id = ?", (serve_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_serves(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM serves ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def active_serve(self, repo_id: str, quant: str | None) -> dict | None:
+        """A launching/up serve for the same repo+quant (launch dedupe)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM serves WHERE repo_id = ? AND quant IS ?"
+                " AND state IN ('launching','up')"
+                " ORDER BY created_at DESC LIMIT 1",
+                (repo_id, quant),
+            ).fetchone()
+        return dict(row) if row else None
 
     # -- kv -----------------------------------------------------------------
 

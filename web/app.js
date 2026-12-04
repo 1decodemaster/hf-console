@@ -77,9 +77,12 @@ async function api(path, opts = {}) {
   }
   if (!res.ok) {
     const detail = data.detail || res.statusText;
-    if (opts.silent) throw new Error(detail);
+    const err = new Error(detail);
+    err.status = res.status;
+    err.data = data; // 409 preflight payloads ride along for the caller
+    if (opts.silent) throw err;
     toast(`✗ ${detail}`, "error");
-    throw new Error(detail);
+    throw err;
   }
   return data;
 }
@@ -373,7 +376,7 @@ async function modelPage(provider, name) {
 
   const quantRows = Object.entries(m.quant_details).map(([qname, q]) => `
     <tr>
-      <td>${badge(qname, "quant")}</td>
+      <td>${badge(qname, "quant")}${q.launcher?.launcher ? " " + badge("▶ runnable", "ok") : ""}</td>
       <td class="num">${fmtBytes(q.bytes)}</td>
       <td class="num">${q.file_count}</td>
       <td class="mono-cell">${q.weight_files.slice(0, 2).map(h).join(", ")}${q.weight_files.length > 2 ? " …" : ""}</td>
@@ -396,11 +399,14 @@ async function modelPage(provider, name) {
       </span>
     </div>
     <div style="margin-bottom:16px">
+      <button class="btn primary" id="btn-run" disabled title="checking launcher…">▶ Run…</button>
+      <span id="run-badge-slot"></span>
       <button class="btn primary" id="btn-use">Record use</button>
       <button class="btn" id="btn-download">Download variant…</button>
       <button class="btn danger" id="btn-delete">Delete model…</button>
       <span class="muted mono-cell" style="margin-left:10px">${h(m.path)}</span>
     </div>
+    <div id="serve-panel"></div>
     <div class="tabs">
       <button data-tab="overview" class="active">Overview</button>
       <button data-tab="readme">README</button>
@@ -435,6 +441,54 @@ async function modelPage(provider, name) {
   view.querySelectorAll("[data-del-quant]").forEach((b) => {
     b.addEventListener("click", () => deleteModal(m.provider, m.name, b.dataset.delQuant));
   });
+
+  // ---- serve launcher (run.sh + pensive.metadata) ----
+  let serveInfo = null;
+  const runBtn = $("#btn-run");
+  try {
+    serveInfo = await api(`/api/library/models/${encodeURIComponent(provider)}/${encodeURIComponent(name)}/serve`, { silent: true });
+  } catch { /* no launcher published for this model */ }
+  updateRunControls();
+  renderServePanel();
+
+  function updateRunControls() {
+    const slot = $("#run-badge-slot");
+    if (!serveInfo || !serveInfo.available) {
+      runBtn.disabled = true;
+      runBtn.title = "no run.sh + pensive.metadata in this model dir — only models published via pensive-ai-research have a launcher";
+      if (slot) slot.innerHTML = "";
+      return;
+    }
+    const pf = serveInfo.preflight;
+    const tier = pf.plan.tier;
+    const tierCls = { proven: "ok", offload: "warn", blocked: "danger" }[tier] || "";
+    runBtn.disabled = false;
+    runBtn.title = `run.sh launcher (${pf.plan.runtime}) · tier ${tier}`;
+    if (slot) slot.innerHTML =
+      `${badge(`run: ${tier}`, tierCls)} ` +
+      `<span class="muted" style="font-size:12px">${h(pf.plan.runtime || "")} · :${pf.plan.port}</span>`;
+  }
+
+  function renderServePanel() {
+    const el = $("#serve-panel");
+    if (!el) return;
+    if (!serveInfo || !serveInfo.available) { el.innerHTML = ""; return; }
+    el.innerHTML = `<div class="panel"><h2>Serve <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· run.sh launcher · live</span></h2>
+      ${serveRowsTable(serveInfo.serves, provider, name)}</div>`;
+    wireServeActions(() => refreshServeInfo());
+  }
+
+  async function refreshServeInfo() {
+    try {
+      serveInfo = await api(`/api/library/models/${encodeURIComponent(provider)}/${encodeURIComponent(name)}/serve`, { silent: true });
+      updateRunControls();
+      renderServePanel();
+    } catch { /* launcher vanished */ }
+  }
+
+  runBtn.addEventListener("click", () => runModal(provider, name, serveInfo));
+  // serve rows poll while this page is open (docker is the source of truth)
+  setRefresh(refreshServeInfo, 5000);
 }
 
 async function loadReadme(repoId) {
@@ -581,6 +635,135 @@ function deleteModal(provider, name, quant) {
   });
 }
 
+/* ---------- serve launcher (run.sh + pensive.metadata) ---------- */
+
+function serveStateBadge(state) {
+  const cls = { up: "ok", launching: "", failed: "danger", stopped: "" }[state] || "";
+  return badge(state, cls);
+}
+
+function serveRowsTable(serves, showModel) {
+  if (!serves || !serves.length)
+    return `<div class="muted">no serves — ▶ Run is available on models with a run.sh + pensive.metadata launcher</div>`;
+  return `<table class="tbl">
+    <thead><tr><th>state</th>${showModel ? "<th>model</th>" : ""}<th>where</th><th>endpoint</th><th>started</th><th></th></tr></thead>
+    <tbody>
+      ${serves.map((s) => `
+        <tr>
+          <td>${serveStateBadge(s.state)}</td>
+          ${showModel ? `<td><a href="#/model/${h(s.repo_id)}">${h(s.repo_id)}</a>${s.quant ? " " + badge(s.quant, "quant") : ""}</td>` : ""}
+          <td class="mono-cell">GPU ${h(s.gpu_ids || "—")} · :${h(s.port || "—")} · ${h(s.container || "—")}</td>
+          <td class="mono-cell">${s.state === "up" && s.port
+            ? `<a href="http://${location.hostname}:${s.port}/v1" target="_blank" rel="noopener">:${s.port}/v1 ↗</a>`
+            : `<span class="muted">:${s.port || "—"}/v1</span>`}</td>
+          <td class="muted">${fmtWhen(s.created_at)}</td>
+          <td class="num">
+            <button class="btn small" data-serve-logs="${h(s.id)}">logs</button>
+            ${(s.state === "launching" || s.state === "up")
+              ? `<button class="btn small danger" data-serve-stop="${h(s.id)}">stop</button>` : ""}
+          </td>
+        </tr>`).join("")}
+    </tbody></table>`;
+}
+
+function wireServeActions(refresh) {
+  document.querySelectorAll("[data-serve-stop]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      b.disabled = true; b.textContent = "stopping…";
+      try {
+        const r = await api(`/api/serves/${b.dataset.serveStop}/stop`, { method: "POST" });
+        toast(r.ok ? "✓ serve stopped (container removed)" : "✗ stop failed — check logs", r.ok ? "success" : "error");
+      } catch { /* toast shown */ }
+      refresh && refresh();
+    }));
+  document.querySelectorAll("[data-serve-logs]").forEach((b) =>
+    b.addEventListener("click", () => serveLogsModal(b.dataset.serveLogs)));
+}
+
+async function serveLogsModal(serveId) {
+  modal(`<h3>Serve logs <span class="muted mono-cell">${h(serveId)}</span></h3>
+    <pre class="logs-pre" id="serve-logs">loading…</pre>
+    <div class="actions">
+      <button class="btn" onclick="closeModal()">Close</button>
+      <button class="btn" id="logs-refresh">↻ refresh</button>
+    </div>`);
+  const load = async () => {
+    try {
+      const d = await api(`/api/serves/${serveId}/logs?tail=200`, { silent: true });
+      $("#serve-logs").textContent = d.logs || "(empty)";
+    } catch (e) { $("#serve-logs").textContent = `unavailable: ${e.message}`; }
+  };
+  $("#logs-refresh").addEventListener("click", load);
+  await load();
+}
+
+function runModal(provider, name, info) {
+  const pf = info.preflight, plan = pf.plan, meta = info.metadata || {};
+  const endpoint = plan.port ? `http://${location.hostname}:${plan.port}/v1` : null;
+  const gpuRows = (plan.gpus_detail || []).map((g) => `
+    <tr>
+      <td class="num">${g.index}</td>
+      <td class="num">${g.used_gb} / ${g.total_gb} GB</td>
+      <td class="num">${g.free_gb} GB</td>
+      <td>${plan.gpus.includes(g.index) ? badge("▶ chosen", "ok")
+        : g.idle ? badge("idle", "ok")
+        : g.fits ? badge("partial", "warn") : badge("insufficient", "danger")}</td>
+      <td class="muted" style="font-size:11.5px">${h(g.held_by || "—")}</td>
+    </tr>`).join("");
+  const decisionLine = pf.decision === "ready"
+    ? `<div class="kv-row"><span class="k">decision</span><span>${badge("ready", "ok")}</span></div>`
+    : `<div class="warn-line" ${pf.decision === "deny" ? 'style="color:var(--c-danger)"' : ""}>${pf.reasons.map(h).join("<br>")}</div>`;
+  const where = `GPU ${plan.gpus.join(", ") || "—"} · port ${plan.port || "—"} · container ${h(plan.container || "—")} · ${h(plan.runtime || "?")}`
+    + (endpoint ? `<br>endpoint: <a href="${endpoint}" target="_blank" rel="noopener">${h(endpoint)}</a> · image ${h(plan.image || "?")}` : "");
+  modal(`
+    <h3>Run ${h(info.repo_id)}${info.quant && info.quant !== "root" ? " · " + h(info.quant) : ""}</h3>
+    <div class="serve-where">${where}</div>
+    ${decisionLine}
+    ${pf.warnings.length ? `<div class="muted" style="font-size:12.5px;margin:6px 0">⚠ ${pf.warnings.map(h).join("<br>⚠ ")}</div>` : ""}
+    <table class="tbl">
+      <thead><tr><th class="num">gpu</th><th class="num">used / total</th><th class="num">free</th><th>status</th><th>held by</th></tr></thead>
+      <tbody>${gpuRows}</tbody>
+    </table>
+    <div class="kv-row"><span class="k">host RAM</span><span>${plan.ram_required_gb ? `needs ≥ ${plan.ram_required_gb} GB · ` : ""}${plan.ram_available_gb} GB available</span></div>
+    <div class="kv-row"><span class="k">port</span><span>${plan.port || "—"} ${plan.port_free ? "free" : "IN USE"}</span></div>
+    <div class="kv-row"><span class="k">container</span><span>${h(plan.container || "—")}${plan.container_state ? ` (${h(plan.container_state)})` : " (not present)"}</span></div>
+    ${meta.notes ? `<div class="muted" style="font-size:12px;margin-top:8px">notes: ${h(meta.notes)}</div>` : ""}
+    <div class="actions">
+      <button class="btn" onclick="closeModal()">Cancel</button>
+      <button class="btn primary" id="run-go" ${pf.decision === "deny" ? "disabled" : ""}>
+        ${pf.decision === "confirm" ? "Launch anyway" : `Launch on GPU ${plan.gpus.join(", ") || "—"}`}
+      </button>
+    </div>`);
+  const go = $("#run-go");
+  go.addEventListener("click", async () => {
+    go.disabled = true;
+    go.textContent = "launching…";
+    const force = pf.decision === "confirm";
+    try {
+      const r = await api(`/api/library/models/${encodeURIComponent(provider)}/${encodeURIComponent(name)}/serve`, {
+        method: "POST",
+        body: { quant: info.quant === "root" ? null : info.quant, force },
+      });
+      closeModal();
+      const s = r.submitted_to || {};
+      if (r.ok) {
+        toast(`✓ submitted to GPU ${s.gpus?.join(", ")} · port ${s.port} · ${s.container}`, "success");
+      } else {
+        toast(`✗ launcher failed — check serve logs`, "error");
+      }
+      route();
+    } catch (e) {
+      // 409: state changed since the modal opened — re-decide with fresh data
+      if (e.status === 409 && e.data && e.data.preflight) {
+        runModal(provider, name, { ...info, preflight: e.data.preflight });
+      } else {
+        go.disabled = pf.decision === "deny";
+        go.textContent = pf.decision === "confirm" ? "Launch anyway" : `Launch on GPU ${plan.gpus.join(", ") || "—"}`;
+      }
+    }
+  });
+}
+
 /* ---------- discover ---------- */
 
 async function discoverPage() {
@@ -639,10 +822,17 @@ async function discoverPage() {
 /* ---------- jobs ---------- */
 
 async function jobsPage() {
-  view.innerHTML = `<div class="page-title"><h1>Download jobs</h1></div><div id="jobs-body"><div class="empty">loading…</div></div>`;
+  view.innerHTML = `<div class="page-title"><h1>Jobs</h1><span class="sub">serves + downloads</span></div>
+    <div id="serves-body"><div class="empty">loading…</div></div>
+    <div id="jobs-body"><div class="empty">loading…</div></div>`;
   const tick = async () => {
-    let jobs;
-    try { jobs = (await api("/api/jobs", { silent: true })).jobs; } catch { return; }
+    let jobs = [], serves = [];
+    try { jobs = (await api("/api/jobs", { silent: true })).jobs; } catch { /* keep prior */ }
+    try { serves = (await api("/api/serves", { silent: true })).serves; } catch { /* keep prior */ }
+    $("#serves-body").innerHTML =
+      `<div class="panel"><h2>Serves <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· run.sh launchers · live</span></h2>
+       ${serveRowsTable(serves, true)}</div>`;
+    wireServeActions(tick);
     const active = jobs.some((j) => j.status === "queued" || j.status === "downloading");
     $("#jobs-body").innerHTML = jobs.length === 0
       ? `<div class="empty">no jobs yet — download something from Discover</div>`
