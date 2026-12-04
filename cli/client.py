@@ -53,11 +53,15 @@ class ApiClient:
         except httpx.HTTPError as e:
             raise ApiError(0, f"cannot reach {self.base}: {e}") from e
         if r.status_code >= 400:
+            body: dict = {}
             try:
-                detail = r.json().get("detail", r.text[:200])
+                body = r.json()
             except ValueError:
-                detail = r.text[:200]
-            raise ApiError(r.status_code, detail)
+                pass
+            detail = body.get("detail", r.text[:200])
+            err = ApiError(r.status_code, detail)
+            err.body = body  # 409 responses carry the full preflight payload
+            raise err
         if not r.content:
             return {}
         return r.json()
@@ -141,3 +145,26 @@ class ApiClient:
 
     def system(self) -> dict:
         return self.get("/api/system")
+
+    def serve_info(self, provider: str, name: str, quant: str | None = None) -> dict:
+        params = {"quant": quant} if quant else {}
+        return self.get(
+            f"/api/library/models/{provider}/{name}/serve", params=params
+        )
+
+    def serve_run(
+        self, provider: str, name: str, quant: str | None = None, force: bool = False
+    ) -> dict:
+        return self.post(
+            f"/api/library/models/{provider}/{name}/serve",
+            {"quant": quant, "force": force},
+        )
+
+    def serves(self) -> list[dict]:
+        return self.get("/api/serves")["serves"]
+
+    def serve_stop(self, serve_id: str) -> dict:
+        return self.post(f"/api/serves/{serve_id}/stop")
+
+    def serve_logs(self, serve_id: str, tail: int = 100) -> dict:
+        return self.get(f"/api/serves/{serve_id}/logs", params={"tail": tail})

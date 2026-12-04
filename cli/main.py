@@ -662,6 +662,202 @@ def system(
     emit(data, render)
 
 
+# --------------------------------------------------------------------------- #
+# serve launchers (run.sh + pensive.metadata)
+# --------------------------------------------------------------------------- #
+
+
+def _render_preflight(pf: dict) -> None:
+    plan = pf.get("plan", {})
+    decision = pf.get("decision", "?")
+    style = {"ready": "success", "confirm": "warning", "deny": "danger"}.get(
+        decision, "accent"
+    )
+    body = (
+        f"decision: [{style}]{decision}[/{style}]\n"
+        f"runtime:  {plan.get('runtime') or '?'} · tier {plan.get('tier')}\n"
+        f"where:    GPU {','.join(map(str, plan.get('gpus') or [])) or '—'}"
+        f" · port {plan.get('port') or '—'}"
+        f" · container {plan.get('container') or '—'}\n"
+        f"endpoint: {plan.get('endpoint') or '—'}\n"
+        f"ram:      {plan.get('ram_available_gb')} GB available"
+        + (f" (needs ≥ {plan['ram_required_gb']:.0f} GB)" if plan.get("ram_required_gb") else "")
+    )
+    for r in pf.get("reasons", []):
+        body += f"\n[warning]• {r}[/warning]"
+    for w in pf.get("warnings", []):
+        body += f"\n[muted]⚠ {w}[/muted]"
+    console.print(Panel(body, title="pre-flight", border_style=style))
+    gpus = plan.get("gpus_detail") or []
+    if gpus:
+        t = Table(box=None, header_style="accent")
+        t.add_column("gpu", justify="right")
+        t.add_column("free", justify="right")
+        t.add_column("status")
+        t.add_column("held by", style="muted")
+        for g in gpus:
+            chosen = g["index"] in (plan.get("gpus") or [])
+            st = "[success]▶ chosen[/]" if chosen else (
+                "idle" if g["idle"] else ("partial" if g["fits"] else "[danger]insufficient[/]")
+            )
+            t.add_row(str(g["index"]), f"{g['free_gb']} GB", st, g.get("held_by") or "—")
+        console.print(t)
+
+
+@app.command("serve-info")
+def serve_info(
+    repo: str = typer.Argument(..., help="HF repo id, e.g. sarvamai/sarvam-30b-gguf"),
+    quant: str = typer.Option(None, "--quant", "-q", help="quant variant owning the launcher"),
+    url: UrlOpt = None,
+    json_flag: JsonFlag = False,
+):
+    """Pre-flight a model's run.sh launcher: decision + where it would run."""
+    is_json(json_flag)
+    provider, name = split_repo(repo)
+    c = get_client(url)
+    try:
+        data = c.serve_info(provider, name, quant)
+    except ApiError as e:
+        fail(e)
+    if is_json():
+        out_json(data)
+    else:
+        _render_preflight(data["preflight"])
+
+
+@app.command()
+def serve(
+    repo: str = typer.Argument(..., help="HF repo id with a published launcher"),
+    quant: str = typer.Option(None, "--quant", "-q", help="quant variant owning the launcher"),
+    force: bool = typer.Option(False, "--force", help="proceed through confirm-level preflight"),
+    url: UrlOpt = None,
+    json_flag: JsonFlag = False,
+):
+    """Launch a model's run.sh (server decides GPU args from pensive.metadata)."""
+    is_json(json_flag)
+    provider, name = split_repo(repo)
+    c = get_client(url)
+    try:
+        data = c.serve_run(provider, name, quant, force)
+    except ApiError as e:
+        if e.status == 409 and getattr(e, "body", {}).get("preflight"):
+            if is_json():
+                out_json(e.body)
+            else:
+                _render_preflight(e.body["preflight"])
+                console.print(
+                    "[warning]409 — rerun with --force to proceed through a "
+                    "confirm-level decision (deny cannot be forced)[/warning]"
+                )
+        else:
+            fail(e)
+        raise typer.Exit(1)
+
+    if is_json():
+        out_json(data)
+        return
+    s = data.get("submitted_to") or {}
+    if data.get("ok"):
+        console.print(
+            Panel(
+                f"submitted to GPU {','.join(map(str, s.get('gpus') or [])) or '—'}"
+                f" · port {s.get('port')} · container {s.get('container')}\n"
+                f"endpoint: http://<host>:{s.get('port')}/v1\n"
+                f"serve id: [accent]{data['serve']['id']}[/accent]"
+                f" (state {data['serve']['state']})",
+                title=f"serving {repo}",
+                border_style="success",
+            )
+        )
+    else:
+        console.print(f"[danger]✗ launcher failed (see: hf-console serve-logs {data['serve']['id']})[/danger]")
+        console.print(data.get("launch_output") or "")
+        raise typer.Exit(1)
+
+
+@app.command("serves")
+def serves(
+    url: UrlOpt = None,
+    json_flag: JsonFlag = False,
+):
+    """All serve handles with live docker/HTTP state."""
+    is_json(json_flag)
+    c = get_client(url)
+    try:
+        data = c.serves()
+    except ApiError as e:
+        fail(e)
+
+    def render(rows):
+        t = Table(box=None, header_style="accent")
+        t.add_column("id", style="muted")
+        t.add_column("state")
+        t.add_column("model")
+        t.add_column("where")
+        t.add_column("started", style="muted")
+        for s in rows:
+            color = {"up": "success", "launching": "accent", "failed": "danger"}.get(
+                s["state"], "muted"
+            )
+            t.add_row(
+                s["id"],
+                f"[{color}]{s['state']}[/]",
+                s["repo_id"] + (f" ({s['quant']})" if s.get("quant") else ""),
+                f"GPU {s.get('gpu_ids') or '—'} · :{s.get('port') or '—'} · {s.get('container') or '—'}",
+                time.strftime("%Y-%m-%d %H:%M", time.localtime(s["created_at"])),
+            )
+        console.print(t)
+
+    emit({"serves": data}, render)
+
+
+@app.command("serve-stop")
+def serve_stop(
+    serve_id: str = typer.Argument(..., help="serve id from `hf-console serves`"),
+    url: UrlOpt = None,
+    json_flag: JsonFlag = False,
+):
+    """Stop a serve (launcher's own --stop; removes its container only)."""
+    is_json(json_flag)
+    c = get_client(url)
+    try:
+        data = c.serve_stop(serve_id)
+    except ApiError as e:
+        fail(e)
+    if is_json():
+        out_json(data)
+    else:
+        ok = data.get("ok")
+        console.print(
+            f"[{'success' if ok else 'danger'}]{'✓ stopped' if ok else '✗ stop failed'}[/]"
+            f" — {data.get('serve', {}).get('container')}"
+        )
+        if not ok:
+            console.print(data.get("output") or "")
+            raise typer.Exit(1)
+
+
+@app.command("serve-logs")
+def serve_logs(
+    serve_id: str = typer.Argument(...),
+    tail: int = typer.Option(100, "--tail", help="last N lines"),
+    url: UrlOpt = None,
+    json_flag: JsonFlag = False,
+):
+    """Tail a serve's logs (docker logs; launcher output as fallback)."""
+    is_json(json_flag)
+    c = get_client(url)
+    try:
+        data = c.serve_logs(serve_id, tail)
+    except ApiError as e:
+        fail(e)
+    if is_json():
+        out_json(data)
+    else:
+        console.print(f"[muted]source: {data.get('source')}[/muted]")
+        console.print(data.get("logs") or "(empty)")
+
+
 def run() -> None:
     try:
         app()

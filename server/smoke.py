@@ -206,9 +206,170 @@ def _hub():
     return "imports ok (no network call)"
 
 
+@check("serve-decision")
+def _serve_decision():
+    """Pre-flight decision matrix on synthetic host facts (no GPU calls)."""
+    from . import serve as svc
+
+    meta = {
+        "schema": "pensive.metadata/1",
+        "serve": {"runtime": "llama.cpp", "image": "img", "container": "c1",
+                  "port": 8097, "run_command": "./run.sh <gpu_id>",
+                  "gpu": {"count": 1, "tp": 1, "vram_per_gpu_gb": 21.2}},
+        "status": {"tier": "proven"},
+        "requires": {"gpus_free": 1, "min_gpu_free_gb_per_gpu": 26,
+                     "min_host_ram_avail_gb": 4, "port_free": 8097,
+                     "exclusive": True},
+    }
+    gpu = lambda used, total=73415, idx=0, procs=None: {  # noqa: E731
+        "index": idx, "mem_used_mb": used, "mem_total_mb": total, "procs": procs or [],
+    }
+    ok_args = dict(ram_available_bytes=8e9, weights_present=True, port_busy=False,
+                   container_state=None, active_serve=None)
+
+    # 1 GPU needed, 1 idle available → ready on that GPU, arg passed
+    d = svc.decide(meta, gpus=[gpu(65260), gpu(500, idx=1)], **ok_args)
+    assert d["decision"] == "ready" and d["plan"]["gpus"] == [1], d
+    assert d["plan"]["gpu_arg"] == "1" and d["plan"]["pass_gpu_arg"], d
+
+    # needs more GPUs than qualify → deny with per-GPU breakdown
+    d = svc.decide(meta, gpus=[gpu(65260), gpu(60000, idx=1)], **ok_args)
+    assert d["decision"] == "deny" and "Free up a GPU" in d["reasons"][0], d
+
+    # partially-used GPU with enough free VRAM + exclusive recipe → confirm
+    d = svc.decide(meta, gpus=[gpu(40000)], **ok_args)  # ~32.7 GB free
+    assert d["decision"] == "confirm" and "partially-used" in d["reasons"][0], d
+
+    # same but recipe not exclusive → ready with a sharing warning
+    meta_ne = {**meta, "requires": {**meta["requires"], "exclusive": False}}
+    d = svc.decide(meta_ne, gpus=[gpu(40000)], **ok_args)
+    assert d["decision"] == "ready" and any("sharing" in w for w in d["warnings"]), d
+
+    # insufficient host RAM → deny
+    d = svc.decide(meta, gpus=[gpu(0)], **{**ok_args, "ram_available_bytes": 1e9})
+    assert d["decision"] == "deny" and "RAM" in d["reasons"][0], d
+
+    # port already in use → deny
+    d = svc.decide(meta, gpus=[gpu(0)], **{**ok_args, "port_busy": True})
+    assert d["decision"] == "deny" and "port 8097" in d["reasons"][0], d
+
+    # container already running → deny (existing serve untouched)
+    d = svc.decide(meta, gpus=[gpu(0)], **{**ok_args, "container_state": "running"})
+    assert d["decision"] == "deny" and "already running" in d["reasons"][0], d
+
+    # blocked tier → confirm with the reason surfaced
+    meta_b = {**meta, "status": {"tier": "blocked", "blocked_reason": "needs more RAM"}}
+    d = svc.decide(meta_b, gpus=[gpu(0)], **ok_args)
+    assert d["decision"] == "confirm" and "blocked" in d["reasons"][0], d
+
+    # multi-GPU recipe: no gpu arg, needs both GPUs
+    meta2 = {**meta, "serve": {**meta["serve"], "run_command": "./run.sh",
+             "gpu": {"count": 2, "tp": 2, "vram_per_gpu_gb": 66}},
+             "requires": {**meta["requires"], "gpus_free": 2, "min_gpu_free_gb_per_gpu": 70}}
+    d = svc.decide(meta2, gpus=[gpu(1000), gpu(1000, idx=1)], **ok_args)
+    assert d["decision"] == "ready" and d["plan"]["gpus"] == [0, 1], d
+    assert not d["plan"]["pass_gpu_arg"] and d["plan"]["gpu_arg"] is None, d
+
+    # console already tracking a serve for this model → deny (dedupe)
+    d = svc.decide(meta, gpus=[gpu(0)], **{**ok_args, "active_serve": {"id": "abc", "state": "up", "container": "c1"}})
+    assert d["decision"] == "deny" and "already serving" in d["reasons"][0], d
+    return "ready/confirm/deny matrix + multi-GPU + dedupe ok"
+
+
+@check("serve-launcher")
+def _serve_launcher():
+    """Launcher discovery on a synthetic library: quant-dir pair, root pair,
+    inference/run.sh exclusion, broken metadata refusal."""
+    import shutil as sh
+    import tempfile
+
+    from . import serve as svc
+
+    tmp = Path(tempfile.mkdtemp(prefix="hfc-serve-test-"))
+    try:
+        # quant-dir pair (sarvam shape)
+        q = tmp / "provA" / "m1" / "Q4_K_M"
+        q.mkdir(parents=True)
+        (q / "run.sh").write_text("#!/bin/bash\n")
+        (q / "pensive.metadata").write_text('{"schema": "pensive.metadata/1", "serve": {"port": 8097}}')
+        (q / "w.gguf").write_bytes(b"x")
+        # upstream inference/run.sh must NOT count
+        inf = tmp / "provA" / "m1" / "inference"
+        inf.mkdir()
+        (inf / "run.sh").write_text("#!/bin/bash\n")
+        # root-level pair
+        r = tmp / "provB" / "m2"
+        r.mkdir(parents=True)
+        (r / "run.sh").write_text("#!/bin/bash\n")
+        (r / "pensive.metadata").write_text('{"schema": "pensive.metadata/1"}')
+
+        found = svc.find_launcher(tmp / "provA" / "m1", "Q4_K_M")
+        assert found and found["dir"].endswith("/Q4_K_M"), found
+        assert found["metadata"]["serve"]["port"] == 8097
+        # requesting the model root of m1 (no quant) finds nothing — pair lives in the quant dir
+        assert svc.find_launcher(tmp / "provA" / "m1", None) is None
+        # inference/run.sh never matches
+        assert svc.find_launcher(tmp / "provA" / "m1", "inference") is None
+        found_r = svc.find_launcher(tmp / "provB" / "m2", "root")
+        assert found_r and found_r["dir"] == str(r), found_r
+        # broken metadata → not a launcher
+        (r / "pensive.metadata").write_text("{broken")
+        assert svc.find_launcher(tmp / "provB" / "m2", "root") is None
+        # weight detection
+        assert svc.has_weight_files(q) and not svc.has_weight_files(r)
+        # port probe sanity on a definitely-free high port
+        assert not svc.port_in_use(59999)
+    finally:
+        sh.rmtree(tmp, ignore_errors=True)
+    return "quant/root pairs found, inference/run.sh excluded, broken JSON refused"
+
+
+@check("serve-metadata-live")
+def _serve_metadata_live():
+    """Parse every real pensive.metadata in the library (read-only) and verify
+    the fields the decision engine relies on."""
+    from .config import load_config
+
+    cfg = load_config()
+    root = cfg.library_root
+    found = []
+    if root.is_dir():
+        for provider in root.iterdir():
+            if not provider.is_dir():
+                continue
+            for model in provider.iterdir():
+                for d in (model, *([p for p in model.iterdir() if p.is_dir()] if model.is_dir() else [])):
+                    mp = d / "pensive.metadata"
+                    if mp.is_file():
+                        meta = svc_read(mp)
+                        if meta:
+                            found.append((f"{provider.name}/{model.name}", meta))
+    assert len(found) >= 8, f"expected ≥8 published launchers, found {len(found)}"
+    for repo, meta in found:
+        for key in ("serve", "requires", "status"):
+            assert key in meta, f"{repo}: missing '{key}'"
+        rc = meta["serve"].get("run_command", "")
+        n = int(meta["requires"].get("gpus_free", 1))
+        assert ("<gpu_id>" in rc) == (n == 1), f"{repo}: run_command/gpus_free mismatch ({rc!r}, {n})"
+    tiers = sorted({m["status"].get("tier") for _, m in found})
+    return f"{len(found)} launchers parsed; tiers={tiers}"
+
+
+def svc_read(path: Path):
+    import json
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) and str(data.get("schema", "")).startswith("pensive.metadata/") else None
+    except (OSError, ValueError):
+        return None
+
+
 def main() -> int:
     for fn in (_config, _theme, _db, _scan, _paths, _system, _readme,
-               _delete_root_variant, _response_cache, _hub):
+               _delete_root_variant, _response_cache, _hub,
+               _serve_decision, _serve_launcher, _serve_metadata_live):
         fn()
     width = max(len(n) for n, _, _ in CHECKS)
     failed = 0

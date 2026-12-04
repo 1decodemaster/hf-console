@@ -114,6 +114,14 @@ def _model_meta(model_dir: Path) -> dict:
     return meta
 
 
+def _launcher_flag(dir_path: Path) -> dict:
+    """run.sh + pensive.metadata published side-by-side (pensive-ai-research
+    push-to-pensive.sh convention). Two cheap stat calls per variant."""
+    has_script = (dir_path / "run.sh").is_file()
+    has_meta = (dir_path / "pensive.metadata").is_file()
+    return {"run_script": has_script, "serve_meta": has_meta, "launcher": has_script and has_meta}
+
+
 def _scan_variant(dir_path: Path) -> dict:
     files = list(_walk_files(str(dir_path), maxdepth=3))
     total = sum(size for _, size in files)
@@ -126,6 +134,7 @@ def _scan_variant(dir_path: Path) -> dict:
         "file_count": len(files),
         "weight_files": weight_files,
         "has_config": (dir_path / "config.json").is_file(),
+        "launcher": _launcher_flag(dir_path),
     }
 
 
@@ -161,6 +170,7 @@ def _scan_model(model_dir: Path, provider: str) -> dict:
                 rel.rsplit("/", 1)[-1] for rel, _ in root_files if _is_weight_file(rel)
             ],
             "has_config": (model_dir / "config.json").is_file(),
+            "launcher": _launcher_flag(model_dir),
         }
 
     total_bytes = sum(v["bytes"] for v in variants.values())
@@ -183,6 +193,7 @@ def _scan_model(model_dir: Path, provider: str) -> dict:
         "quant_details": variants,
         "meta": _model_meta(model_dir),
         "has_readme": (model_dir / "README.md").is_file(),
+        "runnable": any(v.get("launcher", {}).get("launcher") for v in variants.values()),
         "last_modified": last_modified,
     }
 
