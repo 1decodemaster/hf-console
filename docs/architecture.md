@@ -138,7 +138,10 @@ cache state. The CLI is unaffected (same data, headers available).
 
 - Listens on `0.0.0.0:8790` when deployed as the systemd user unit
   (`scripts/hf-console.service`, enabled with linger) — remote access via
-  Tailscale. All `/api/*` routes require `Authorization: Bearer …` **when**
+  Tailscale. `scripts/run.sh` (manual/dev launcher) refuses to start while the
+  unit is active — a manual instance that wins the port race crash-loops the
+  service's auto-restart, and run.sh's default 127.0.0.1 bind silently breaks
+  LAN access (Session 2b outage). All `/api/*` routes require `Authorization: Bearer …` **when**
   `HF_CONSOLE_API_KEY` / `config.toml api_key` is set (it is, in the live
   deployment); the static UI shell intentionally stays open (no data in it) so
   the UI can prompt for the key once and store it in localStorage.
